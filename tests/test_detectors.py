@@ -86,3 +86,142 @@ def test_tls_metadata_anomaly_does_not_require_payload():
     alerts = p.process(event)
     match = [a for a in alerts if a["threat_class"] == "encrypted_session_anomaly"]
     assert match and match[0]["evidence_features"]["metadata_only"] is True
+
+
+def _ts(second: int) -> str:
+    minute, sec = divmod(second, 60)
+    hour, minute = divmod(minute, 60)
+    return f"2026-01-01T{hour:02d}:{minute:02d}:{sec:02d}Z"
+
+
+def test_benign_traffic_produces_no_alerts():
+    p = StreamPipeline(config=None)
+    events = [
+        {"timestamp": _ts(0), "flow_id": "benign-1", "src_ip": "198.51.100.1",
+         "dst_ip": "203.0.113.1", "dst_port": 443, "protocol": "TCP",
+         "bytes_out": 5000, "bytes_in": 100, "packets": 5},
+        {"timestamp": _ts(1), "flow_id": "benign-dns", "src_ip": "198.51.100.1",
+         "dst_ip": "203.0.113.53", "dst_port": 53, "protocol": "UDP",
+         "event_type": "dns", "query_name": "www.example.com", "record_type": "A",
+         "bytes_out": 60, "bytes_in": 120},
+        {"timestamp": _ts(2), "flow_id": "benign-tls", "src_ip": "198.51.100.1",
+         "dst_ip": "203.0.113.1", "dst_port": 443, "protocol": "TCP",
+         "bytes_out": 800, "bytes_in": 600, "tls_fingerprint": "ja3-common"},
+    ]
+    for i, second in enumerate((100, 110, 150, 165)):
+        events.append({
+            "timestamp": _ts(second), "flow_id": f"irregular-{i}",
+            "src_ip": "198.51.100.2", "dst_ip": "203.0.113.2", "dst_port": 8443,
+            "bytes_out": 100, "bytes_in": 100,
+        })
+    alerts = []
+    for event in events:
+        alerts.extend(p.process(event))
+    assert alerts == []
+    assert p.metrics.processed == len(events)
+    assert p.metrics.degraded is False
+
+
+def test_benign_counterexamples_per_threat_class():
+    # DDoS: moderate fan-in stays below both broad-source and rate-spike rules.
+    ddos = StreamPipeline()
+    ddos_alerts = []
+    for i in range(10):
+        ddos_alerts.extend(ddos.process({
+            "timestamp": _ts(0), "flow_id": f"safe-ddos-{i}",
+            "src_ip": f"198.51.100.{i % 5 + 1}", "dst_ip": "203.0.113.20",
+            "dst_port": 443, "protocol": "TCP",
+            "bytes_out": 1000, "bytes_in": 1000,
+        }))
+    assert ddos_alerts == []
+
+    # Reconnaissance: a handful of hosts/ports from one source is normal browsing.
+    recon = StreamPipeline()
+    recon_alerts = []
+    for i in range(10):
+        recon_alerts.extend(recon.process({
+            "timestamp": _ts(10), "flow_id": f"safe-scan-{i}",
+            "src_ip": "198.51.100.30", "dst_ip": f"203.0.113.{i + 1}",
+            "dst_port": 8000 + i, "protocol": "TCP",
+            "bytes_out": 120, "bytes_in": 120,
+        }))
+    assert recon_alerts == []
+
+    # C2 beaconing: repeated pair with irregular intervals is not periodic.
+    beacon = StreamPipeline()
+    beacon_alerts = []
+    for i, second in enumerate((20, 30, 70, 90)):
+        beacon_alerts.extend(beacon.process({
+            "timestamp": _ts(second), "flow_id": f"safe-beacon-{i}",
+            "src_ip": "198.51.100.40", "dst_ip": "203.0.113.40",
+            "dst_port": 8443, "bytes_out": 100, "bytes_in": 100,
+        }))
+    assert beacon_alerts == []
+
+    # DGA / DNS tunnel: normal short, low-entropy domain metadata.
+    dns = StreamPipeline()
+    dns_alerts = []
+    for i, name in enumerate(("www.example.com", "mail.example.org")):
+        dns_alerts.extend(dns.process({
+            "timestamp": _ts(30 + i), "flow_id": f"safe-dns-{i}",
+            "src_ip": "198.51.100.50", "dst_ip": "203.0.113.53",
+            "dst_port": 53, "protocol": "UDP", "event_type": "dns",
+            "query_name": name, "record_type": "A",
+        }))
+    assert dns_alerts == []
+
+    # Encrypted metadata: a common fingerprint on an observed destination with
+    # stable packet sizes lacks the required correlated anomalies.
+    tls = StreamPipeline()
+    tls_alerts = []
+    for i, second in enumerate((40, 55)):
+        tls_alerts.extend(tls.process({
+            "timestamp": _ts(second), "flow_id": f"safe-tls-{i}",
+            "src_ip": "198.51.100.60", "dst_ip": "203.0.113.60",
+            "dst_port": 443, "protocol": "TCP",
+            "bytes_out": 800, "bytes_in": 600, "packets": 4,
+            "tls_fingerprint": "ja3-common",
+            "tls_version": "TLS1.3",
+            "packet_sizes": [500, 500, 500],
+        }))
+    assert tls_alerts == []
+
+    # Exfiltration: high-ish ratio below volume thresholds, and missing bytes_in
+    # stays missing instead of being coerced to zero.
+    exfil = StreamPipeline()
+    assert exfil.process({
+        "timestamp": _ts(60), "flow_id": "safe-exfil-small",
+        "src_ip": "198.51.100.70", "dst_ip": "203.0.113.70",
+        "dst_port": 443, "bytes_out": 20000, "bytes_in": 100,
+    }) == []
+    missing_in = StreamPipeline()
+    assert missing_in.process({
+        "timestamp": _ts(61), "flow_id": "safe-exfil-missing",
+        "src_ip": "198.51.100.71", "dst_ip": "203.0.113.71",
+        "dst_port": 443, "bytes_out": 200000,
+    }) == []
+    assert missing_in.metrics.degraded is False
+
+
+def test_tls_correlated_metadata_signals_trigger_without_payload():
+    from diodeguard.pipeline import PipelineConfig
+    p = StreamPipeline(config=PipelineConfig(suppression_seconds=0.0))
+    base = {
+        "src_ip": "198.51.100.5", "dst_ip": "203.0.113.5", "dst_port": 443,
+        "protocol": "TCP", "bytes_out": 500, "bytes_in": 400, "packets": 4,
+    }
+    alerts = []
+    alerts.extend(p.process({**base, "timestamp": _ts(0), "flow_id": "pre-1"}))
+    alerts.extend(p.process({**base, "timestamp": _ts(30), "flow_id": "pre-2"}))
+    alerts.extend(p.process({
+        **base, "timestamp": _ts(60), "flow_id": "corr-1",
+        "tls_fingerprint": "ja3-new-correlated",
+        "packet_sizes": [1, 1, 5000],
+    }))
+    match = [a for a in alerts if a["threat_class"] == "encrypted_session_anomaly"]
+    assert match
+    signals = match[0]["evidence_features"]["correlated_signals"]
+    assert "fingerprint_novelty" in signals
+    assert "timing_regularity" in signals
+    assert "packet_size_variability" in signals
+    assert match[0]["evidence_features"]["payload_decrypted"] is False

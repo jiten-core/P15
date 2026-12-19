@@ -1,2 +1,6 @@
 streamlit>=1.40,<2
+plotly>=5,<7
 pytest>=8,<9
+# Optional ML increment (not required for the tested pure-Python path):
+# scikit-learn>=1.4
+# lightgbm>=4.0

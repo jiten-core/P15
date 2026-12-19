@@ -174,11 +174,27 @@ P15/
     cli.py             # replay CLI / JSONL output
     adapters/
       jsonl.py         # normalized JSONL source
-      pcap.py          # future passive metadata adapter
-      netflow.py       # future NetFlow/IPFIX/sFlow adapter
+      pcap.py          # passive classic PCAP metadata adapter
+      netflow.py       # passive NetFlow v5/v9 adapter
+      ipfix.py         # passive IPFIX adapter
+      sflow.py         # passive sFlow v5 header-metadata adapter
+    collector.py       # read-only local spool collector
+    queue.py           # durable local queue / broker interface
+    checkpoint.py      # atomic pipeline checkpointing
+    config.py          # runtime configuration
+    retention.py       # alert retention/rotation
+    signing.py         # detached HMAC-SHA256 artifact manifests
+    health.py          # read-only health/metrics snapshots
+    worker.py          # config-driven local worker runtime
+    baselines.py       # online link/service baselines
+    sketches.py        # bounded cardinality/frequency sketches
+    synthetic.py       # deterministic synthetic fixtures
+    stress.py          # overload + bounded-state stress benchmark
     models/
-      train.py         # future reproducible training
-      inference.py     # future model loading and scoring
+      train.py         # reproducible training + optional tree adapters
+      inference.py     # pure-Python model loading and scoring
+      export.py        # model-ready feature export
+      bundle.py        # per-class one-vs-rest model bundle
   dashboard/
     app.py
   data/
@@ -190,11 +206,24 @@ P15/
     test_pipeline.py
   scripts/
     benchmark.py
+    stress_benchmark.py
+    collect.py
+    run_worker.py
+    example_operations.py
+    retention.py
+    sign_artifact.py
+    health_server.py
+    train_models.py
   docs/
     PRD.md
     TAD.md
     DEMO_SCRIPT.md
+    OPERATIONS.md
+    SECURITY_REVIEW.md
+    runtime_config.example.json
 ```
+
+The final implemented layout (also in `README.md`) adds the roadmap modules and tests under section 14; source/test lists above describe the original TAD baseline.
 
 ## 11. Test strategy
 - Unit tests for normalization, missing fields, timestamp ordering, TTL and state caps.
@@ -214,3 +243,32 @@ For prototype: run in an isolated local monitoring environment with fixture repl
 - Synthetic fixtures validate behavior and demo flow, not field accuracy.
 - Current heuristics are not a substitute for calibrated models or an operational SOC process.
 - Throughput and latency must be measured on representative hardware and traffic before deployment claims.
+
+## 14. Implementation notes (post-MVP roadmap)
+The full roadmap tracked in `TODO.md` has been implemented locally; these notes record how the design intent was realized and what remains out of scope.
+
+### 14.1 Adapters and collector
+- Implemented passive local-file adapters for JSONL, classic PCAP (TCP/UDP, IPv4/IPv6, DNS question + TLS ClientHello metadata), NetFlow v5, NetFlow v9 (template/options/data flowsets with templates retained across packets, IPv4/IPv6, variable fields, export/uptime timestamps), IPFIX (RFC 7011 templates/options/data sets, enterprise IEs, IPv4/IPv6, variable-length fields), and sFlow v5 (flow/expanded-flow samples; raw packet headers reduced by the non-decrypting header parser and payload bytes discarded; explicit `base_epoch` supplies timestamps).
+- Adapter factory/CLI auto-detection uses extension plus local file magic; `--input-format auto|jsonl|pcap|netflow|ipfix|sflow` provides explicit override.
+- `diodeguard/collector.py` provides a read-only spool directory collector: JSONL byte-offset tailing that waits on partial trailing lines, binary adapter processing tracked by size/SHA-256, atomic JSON checkpoints, and malformed-file accounting. Input files are never modified or deleted and no sockets are used. Unsupported/unresolved records (for example v9/IPFIX data before templates) are skipped safely; vendor-specific options outside decoded IEs are not interpreted.
+
+### 14.2 Streaming scale, sketches, and stress behavior
+- Rolling feature snapshots use single-pass aggregation over bounded histories, pruned per-pair gap/byte/packet state, indexed destination windows, and bounded sketches.
+- `LinearCountingSketch` estimates unique sources once a window exceeds `sketch_threshold` (default 512); global and per-window snapshots expose `unique_sources_is_estimate`. `CountMinSketch` provides bounded frequency estimates.
+- Optimized feature snapshots made the repeated synthetic fixture replay exceed the 5,000 events/sec prototype target locally (final measured 5,024.8 events/sec sustained, isolated timing-only runs 5,334–5,698 events/sec, p95 ~0.35–0.41 ms, while a concurrent-load timing run measured ~4,228 events/sec). The deterministic 20,000-event mixed synthetic corpus measured 702.83 events/sec (p95 2.51 ms, 25.7 MB peak Python memory), so throughput remains workload- and host-load-dependent and is not a production capacity claim.
+- `diodeguard/stress.py` / `scripts/stress_benchmark.py` exercise bounded-buffer overload drop accounting/degraded state and verify state caps and peak memory under tracemalloc on deterministic synthetic traffic.
+
+### 14.3 ML increment and baselines
+- Optional Isolation Forest (scikit-learn) and LightGBM adapters train only when those packages are installed, export trees into the JSON artifact, and score in pure Python via `diodeguard/models/inference.py` (which never imports optional ML libraries). Missing dependencies raise clear `ImportError` messages naming the package.
+- `diodeguard/models/bundle.py` / `scripts/train_models.py` train one-vs-rest per-class bundles over the six threat classes with candidate selection, `bundle.json` manifest, per-class model artifacts, and `evaluation_report.json`. Synthetic fixture metrics are explicitly disclosed as non-production.
+- `diodeguard/baselines.py` learns bounded online Welford link `(src,dst)` and service `(dst,dst_port,protocol)` baselines with TTL/key eviction and JSON persistence; enabled baselines add service/link outbound-byte z-scores to exfiltration evidence.
+- `diodeguard/synthetic.py` provides deterministic seeded traffic streams and interleaved labeled feature datasets for six classes plus benign background.
+
+### 14.4 Production increment
+- Central `RuntimeConfig` JSON + `DIODEGUARD_*` overrides with validation; atomic full-pipeline checkpoints (features, dedup, metrics, buffer, baseline, last event, stream offset/state) and CLI save/resume with append; durable local JSONL queue (`Broker` ABC, bounded items/bytes, atomic state sidecar, crash recovery) and in-memory broker; alert retention by age/count/bytes with numbered backups; detached HMAC-SHA256 artifact manifests with verification; read-only health/metrics snapshots; config-driven `WorkerRuntime` combining spool/queue/alerts/retention/checkpoint/health; loopback-only read-only health HTTP server outside the core.
+- Sample configuration is in `docs/runtime_config.example.json`; commands and operational guidance are in `docs/OPERATIONS.md`; boundary analysis is in `docs/SECURITY_REVIEW.md`.
+
+### 14.5 Verification and safety
+- Latest local regression: `114 passed` across 18 test modules, covering adapters (including synthetic v9/IPFIX/sFlow binaries and CLI auto-detection), collector spooling/checkpointing, sketches, synthetic/stress, baselines, ML bundle/optional-dependency paths/exported-tree scoring, configuration, checkpoints, queue recovery, retention, signing, health snapshot/endpoint, worker cycles/ops demo, CLI resume, dashboard replay, and safety checks.
+- `tests/test_safety.py` enforces passive/read-only safety flags, absence of forbidden network/crypto/control imports and terms in core modules, core detection independence from copilot/LLM clients, stdlib-only core with lazy optional `sklearn`/`lightgbm`/`numpy` imports allowed only in `models/train.py`, no `sklearn`/`lightgbm` imports in `models/inference.py`, and no `urllib`/`urlopen` outside `copilot.py`. Core detection modules do not use sockets; the health server script binds loopback only.
+- Remote GitHub actions (push, PR #1 merge/closeout) remain pending until GitHub authentication is available in an authenticated session; local work is committed in git.

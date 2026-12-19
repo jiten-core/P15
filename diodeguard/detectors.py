@@ -1,38 +1,400 @@
 from __future__ import annotations
+
+from dataclasses import dataclass
 from typing import Any
-from .schema import Alert
+
+from .schema import Alert, CONFIDENCE_SEMANTICS, format_epoch, make_deduplication_key
 
 MODEL_VERSION = "heuristics-v0.1"
 
-def score_event(event: dict[str, Any], f: dict[str, Any]) -> list[Alert]:
+
+def _clamp(value: float) -> float:
+    return round(min(max(float(value), 0.0), 1.0), 3)
+
+
+def _get(event: Any, key: str, default: Any = None) -> Any:
+    if hasattr(event, "get"):
+        try:
+            return event.get(key, default)
+        except TypeError:
+            pass
+    return getattr(event, key, default)
+
+
+@dataclass
+class Detection:
+    threat_class: str
+    confidence: float
+    severity: str
+    evidence: dict[str, Any]
+    explanation: str
+    detector_id: str
+    model_version: str = MODEL_VERSION
+
+
+class Detector:
+    detector_id = "base"
+    threat_class = "unknown"
+    version = MODEL_VERSION
+
+    def evaluate(self, event: Any, features: dict[str, Any]) -> Detection | None:
+        raise NotImplementedError
+
+    def _detect(
+        self,
+        *,
+        confidence: float,
+        severity: str,
+        evidence: dict[str, Any],
+        explanation: str,
+    ) -> Detection:
+        return Detection(
+            threat_class=self.threat_class,
+            confidence=_clamp(confidence),
+            severity=severity,
+            evidence=evidence,
+            explanation=explanation,
+            detector_id=self.detector_id,
+            model_version=self.version,
+        )
+
+
+class DDoSRollingDetector(Detector):
+    detector_id = "ddos.rolling_window"
+    threat_class = "ddos"
+
+    def evaluate(self, event: Any, f: dict[str, Any]) -> Detection | None:
+        event_count = f.get("window_event_count") or 0
+        unique_sources = f.get("unique_sources") or 0
+        flows_per_sec = f.get("flows_per_sec") or 0.0
+        rate_change = f.get("rate_change_vs_baseline")
+        broad_source_burst = event_count >= 30 and unique_sources >= 20
+        rate_spike = flows_per_sec >= 20.0 and (rate_change is None or rate_change >= 3.0)
+        if not (broad_source_burst or rate_spike):
+            return None
+        score = min(0.99, 0.55 + unique_sources / 200.0)
+        if rate_spike:
+            score = max(score, min(0.97, 0.62 + flows_per_sec / 200.0))
+        evidence = {
+            "window_event_count": event_count,
+            "unique_sources": unique_sources,
+            "source_entropy": f.get("source_entropy"),
+            "flows_per_sec": flows_per_sec,
+            "packets_per_sec": f.get("packets_per_sec"),
+            "bytes_per_sec": f.get("bytes_per_sec"),
+            "rate_change_vs_baseline": rate_change,
+            "protocol_mix": f.get("protocol_mix"),
+            "top_destination_concentration": f.get("top_destination_concentration"),
+            "syn_ratio": f.get("syn_ratio"),
+            "window_seconds": f.get("window_seconds"),
+            "ddos_windows": f.get("ddos_windows"),
+        }
+        return self._detect(
+            confidence=score,
+            severity="high",
+            evidence=evidence,
+            explanation=(
+                "High event volume with broad source diversity or a sharp flow-rate change "
+                "was observed in the rolling metadata window."
+            ),
+        )
+
+
+class ReconnaissanceDetector(Detector):
+    detector_id = "recon.scan_fanout"
+    threat_class = "reconnaissance"
+
+    def evaluate(self, event: Any, f: dict[str, Any]) -> Detection | None:
+        hosts = f.get("source_host_fanout") or 0
+        ports = f.get("source_port_fanout") or 0
+        if not (hosts >= 20 or ports >= 25):
+            return None
+        score = min(0.95, 0.72 + max(hosts, ports) / 1000.0)
+        evidence = {
+            "source_host_fanout": hosts,
+            "source_port_fanout": ports,
+            "source_fanout_rate_per_s": f.get("source_fanout_rate_per_s"),
+            "source_distinct_services": f.get("source_distinct_services"),
+            "connection_failure_ratio": f.get("connection_failure_ratio"),
+            "scan_by_window": f.get("scan_by_window"),
+            "window_seconds": 300,
+        }
+        return self._detect(
+            confidence=score,
+            severity="medium",
+            evidence=evidence,
+            explanation=(
+                "One observed source has contacted an unusually broad set of hosts or "
+                "destination ports within the scan window."
+            ),
+        )
+
+
+class C2BeaconDetector(Detector):
+    detector_id = "c2.beacon_periodicity"
+    threat_class = "c2_beaconing"
+
+    def evaluate(self, event: Any, f: dict[str, Any]) -> Detection | None:
+        count = f.get("pair_flow_count") or 0
+        mean_gap = f.get("pair_interarrival_mean_s") or 0.0
+        cv = f.get("pair_interarrival_cv") or 0.0
+        if count < 3 or mean_gap <= 0 or cv >= 0.12:
+            return None
+        regularity = f.get("pair_interval_regularity")
+        score = 0.66 + max(0.0, 1.0 - cv) * 0.16
+        if count >= 5:
+            score += 0.05
+        evidence = {
+            "pair_interarrival_mean_s": mean_gap,
+            "pair_interarrival_cv": cv,
+            "pair_interarrival_std_s": f.get("pair_interarrival_std_s"),
+            "pair_flow_count": count,
+            "pair_interval_regularity": regularity,
+            "pair_bytes_cv": f.get("pair_bytes_cv"),
+            "pair_packets_cv": f.get("pair_packets_cv"),
+            "destination_set_size": f.get("destination_set_size"),
+            "pair_time_of_day_consistency": f.get("pair_time_of_day_consistency"),
+            "window_seconds": min((f.get("pair_flow_count") or 0) * mean_gap, 1800.0),
+        }
+        return self._detect(
+            confidence=score,
+            severity="medium",
+            evidence=evidence,
+            explanation=(
+                "Repeated source-destination flows have unusually regular inter-arrival "
+                "timing, consistent with periodic beaconing behavior."
+            ),
+        )
+
+
+class DNSAnomalyDetector(Detector):
+    detector_id = "dns.entropy_ngram"
+    threat_class = "dga_dns_tunnelling"
+
+    def evaluate(self, event: Any, f: dict[str, Any]) -> Detection | None:
+        if _get(event, "event_type") != "dns" and _get(event, "query_name") is None:
+            return None
+        length = f.get("dns_query_length")
+        entropy = f.get("dns_query_entropy")
+        ngram_rarity = f.get("dns_ngram_rarity")
+        if length is None or entropy is None:
+            return None
+        suspicious_legacy = length >= 45 or entropy >= 3.7
+        suspicious_ngram = length >= 30 and entropy >= 3.3 and (ngram_rarity or 0.0) >= 0.85
+        if not (suspicious_legacy or suspicious_ngram):
+            return None
+        score = 0.78
+        if length >= 45 and entropy >= 3.7:
+            score += 0.05
+        if (ngram_rarity or 0.0) >= 0.9:
+            score += 0.03
+        evidence = {
+            "dns_query_length": length,
+            "dns_query_entropy": entropy,
+            "dns_max_label_length": f.get("dns_max_label_length"),
+            "dns_label_count": f.get("dns_label_count"),
+            "dns_ngram_rarity": ngram_rarity,
+            "dns_unique_subdomains": f.get("dns_unique_subdomains"),
+            "dns_record_type_mix": f.get("dns_record_type_mix"),
+            "dns_queries_per_minute": f.get("dns_queries_per_minute"),
+            "dns_response_asymmetry": f.get("dns_response_asymmetry"),
+            "record_type": _get(event, "record_type"),
+            "window_seconds": f.get("dns_window_seconds"),
+            "metadata_only": True,
+        }
+        return self._detect(
+            confidence=score,
+            severity="high",
+            evidence=evidence,
+            explanation=(
+                "DNS query metadata has unusually high length, character entropy, or "
+                "n-gram rarity; analysis used query metadata only."
+            ),
+        )
+
+
+class EncryptedSessionDetector(Detector):
+    detector_id = "tls.metadata_rarity"
+    threat_class = "encrypted_session_anomaly"
+
+    def evaluate(self, event: Any, f: dict[str, Any]) -> Detection | None:
+        fingerprint = _get(event, "tls_fingerprint")
+        if not fingerprint:
+            return None
+        explicit_rare = _get(event, "tls_fingerprint_rare") is True
+        first_seen = bool(f.get("tls_fingerprint_first_seen"))
+        dest_novel = bool(f.get("destination_novel"))
+        timing_cv = f.get("tls_timing_cv")
+        timing_anomaly = (
+            (f.get("pair_flow_count") or 0) >= 3 and timing_cv is not None and timing_cv < 0.25
+        )
+        size_summary = f.get("tls_packet_size_summary") or {}
+        packet_size_cv = size_summary.get("packet_size_cv")
+        size_anomaly = packet_size_cv is not None and packet_size_cv >= 1.0
+        signals = []
+        if explicit_rare or first_seen:
+            signals.append("fingerprint_novelty")
+        if dest_novel:
+            signals.append("destination_novelty")
+        if timing_anomaly:
+            signals.append("timing_regularity")
+        if size_anomaly:
+            signals.append("packet_size_variability")
+        if not explicit_rare and len(signals) < 3:
+            return None
+        prevalence = f.get("tls_fingerprint_prevalence")
+        score = 0.78 if not explicit_rare else 0.68
+        if explicit_rare and len(signals) >= 2:
+            score += 0.05
+        evidence = {
+            "tls_fingerprint": fingerprint,
+            "tls_version": _get(event, "tls_version") or f.get("tls_version"),
+            "tls_fingerprint_rare_flag": explicit_rare,
+            "tls_fingerprint_seen_count": f.get("tls_fingerprint_seen_count"),
+            "tls_fingerprint_prevalence": prevalence,
+            "destination_novel": dest_novel,
+            "timing_cv": timing_cv,
+            "packet_size_summary": size_summary,
+            "correlated_signals": signals,
+            "metadata_only": True,
+            "payload_decrypted": False,
+        }
+        return self._detect(
+            confidence=score,
+            severity="medium" if explicit_rare else "high",
+            evidence=evidence,
+            explanation=(
+                "TLS/QUIC metadata fingerprint is rare or novel and correlates with destination "
+                "novelty or traffic-shape anomalies. This is a metadata risk indicator, not a "
+                "malware verdict; no payload was decrypted."
+            ),
+        )
+
+
+class ExfiltrationDetector(Detector):
+    detector_id = "exfil.directional_ratio"
+    threat_class = "data_exfiltration"
+
+    def evaluate(self, event: Any, f: dict[str, Any]) -> Detection | None:
+        bytes_out = _get(event, "bytes_out")
+        bytes_in = _get(event, "bytes_in")
+        ratio = f.get("out_in_byte_ratio")
+        sustained_out = f.get("sustained_bytes_out")
+        sustained_ratio = f.get("sustained_out_in_ratio")
+        large_flows = f.get("large_flow_count") or 0
+        baseline_deviation = f.get("baseline_deviation")
+        legacy = (
+            bytes_out is not None and bytes_in is not None
+            and float(bytes_out) >= 100000 and ratio is not None and ratio >= 8.0
+        )
+        sustained = (
+            sustained_out is not None and float(sustained_out) >= 100000
+            and sustained_ratio is not None and sustained_ratio >= 8.0
+        )
+        baseline_spike = (
+            bytes_out is not None and bytes_in is not None
+            and float(bytes_out) >= 50000 and ratio is not None and ratio >= 4.0
+            and baseline_deviation is not None and baseline_deviation >= 3.0
+        )
+        service_z = f.get("service_bytes_out_zscore")
+        link_z = f.get("link_bytes_out_zscore")
+        service_samples = f.get("service_baseline_samples") or 0
+        link_samples = f.get("link_baseline_samples") or 0
+        baseline_service_spike = (
+            bytes_out is not None and ratio is not None
+            and float(bytes_out) >= 50000 and ratio >= 4.0
+            and service_z is not None and float(service_z) >= 5.0
+            and service_samples >= 5
+        )
+        baseline_link_spike = (
+            bytes_out is not None and ratio is not None
+            and float(bytes_out) >= 50000 and ratio >= 4.0
+            and link_z is not None and float(link_z) >= 5.0
+            and link_samples >= 5
+        )
+        if not (legacy or sustained or baseline_spike
+                or baseline_service_spike or baseline_link_spike):
+            return None
+        score = 0.76
+        if sustained or baseline_spike or baseline_service_spike or baseline_link_spike:
+            score += 0.06
+        evidence = {
+            "bytes_out": bytes_out,
+            "bytes_in": bytes_in,
+            "out_in_byte_ratio": ratio,
+            "sustained_bytes_out": sustained_out,
+            "sustained_bytes_in": f.get("sustained_bytes_in"),
+            "sustained_out_in_ratio": sustained_ratio,
+            "sustained_outbound_rate_bytes_per_s": f.get("sustained_outbound_rate_bytes_per_s"),
+            "large_flow_count": large_flows,
+            "destination_novel": f.get("destination_novel"),
+            "baseline_deviation": baseline_deviation,
+            "service_bytes_out_zscore": service_z,
+            "link_bytes_out_zscore": link_z,
+            "service_baseline_samples": service_samples,
+            "link_baseline_samples": link_samples,
+            "window_seconds": f.get("sustained_window_seconds") or f.get("window_seconds"),
+            "direction_observed": bool(bytes_out is not None and bytes_in is not None),
+        }
+        return self._detect(
+            confidence=score,
+            severity="high",
+            evidence=evidence,
+            explanation=(
+                "Outbound byte volume and direction ratio are unusually high for this observed "
+                "flow or sustained source window."
+            ),
+        )
+
+
+DETECTORS: tuple[Detector, ...] = (
+    DDoSRollingDetector(),
+    ReconnaissanceDetector(),
+    C2BeaconDetector(),
+    DNSAnomalyDetector(),
+    EncryptedSessionDetector(),
+    ExfiltrationDetector(),
+)
+
+
+def evaluate_detectors(event: Any, features: dict[str, Any]) -> list[Detection]:
+    detections: list[Detection] = []
+    for detector in DETECTORS:
+        detection = detector.evaluate(event, features)
+        if detection is not None:
+            detections.append(detection)
+    return detections
+
+
+def score_event(event: Any, features: dict[str, Any]) -> list[Alert]:
+    """Legacy-compatible wrapper returning Alert objects from all detectors."""
+    timestamp = str(_get(event, "timestamp", ""))
+    flow_id = str(_get(event, "flow_id", "unknown"))
+    src_ip = _get(event, "src_ip")
+    dst_ip = _get(event, "dst_ip")
+    epoch = _get(event, "epoch")
+    missing = features.get("missing_fields") or []
     alerts: list[Alert] = []
-    ts, fid = event.get("timestamp", ""), event.get("flow_id", "unknown")
-
-    def emit(kind: str, score: float, severity: str, evidence: dict[str, Any], explanation: str):
-        alerts.append(Alert(ts, fid, kind, round(min(max(score, 0), 1), 3), severity, evidence, MODEL_VERSION, explanation))
-
-    if f["window_event_count"] >= 30 and f["unique_sources"] >= 20:
-        emit("ddos", min(.99, .55 + f["unique_sources"]/200), "high",
-             {k: f[k] for k in ("window_event_count", "unique_sources", "source_entropy")},
-             "High observed event volume with broad source diversity in the rolling replay window.")
-    if f["source_host_fanout"] >= 20 or f["source_port_fanout"] >= 25:
-        emit("reconnaissance", .82, "medium",
-             {k: f[k] for k in ("source_host_fanout", "source_port_fanout")},
-             "One observed source has contacted an unusually broad set of hosts or destination ports.")
-    if f["pair_interarrival_mean_s"] > 0 and f["pair_interarrival_cv"] < .12:
-        emit("c2_beaconing", .72, "medium",
-             {k: f[k] for k in ("pair_interarrival_mean_s", "pair_interarrival_cv")},
-             "Repeated source-destination flows have unusually regular inter-arrival timing.")
-    if event.get("event_type") == "dns" and (f["dns_query_length"] >= 45 or f["dns_query_entropy"] >= 3.7):
-        evidence = {k: f[k] for k in ("dns_query_length", "dns_query_entropy")}
-        evidence["record_type"] = event.get("record_type")
-        emit("dga_dns_tunnelling", .78, "high", evidence,
-             "DNS query metadata has unusually high length or character entropy.")
-    if event.get("tls_fingerprint") and event.get("tls_fingerprint_rare") is True:
-        emit("encrypted_session_anomaly", .68, "medium",
-             {"tls_fingerprint": event["tls_fingerprint"], "metadata_only": True},
-             "TLS fingerprint was marked rare by the passive metadata baseline; no payload was decrypted.")
-    if float(event.get("bytes_out", 0)) > 100000 and f["out_in_byte_ratio"] > 8:
-        emit("data_exfiltration", .76, "high", {"out_in_byte_ratio": f["out_in_byte_ratio"]},
-             "Outbound byte volume and direction ratio are unusually high for this observed flow.")
+    for detection in evaluate_detectors(event, features):
+        key = make_deduplication_key(detection.detector_id, detection.threat_class, src_ip, dst_ip)
+        first_seen_epoch = features.get("pair_first_seen_epoch")
+        alerts.append(Alert(
+            timestamp=timestamp,
+            flow_id=flow_id,
+            threat_class=detection.threat_class,
+            confidence=detection.confidence,
+            severity=detection.severity,
+            evidence_features=detection.evidence,
+            model_version=detection.model_version,
+            explanation=detection.explanation,
+            detector_id=detection.detector_id,
+            first_seen=format_epoch(first_seen_epoch if isinstance(first_seen_epoch, (int, float)) else epoch),
+            last_seen=timestamp,
+            deduplication_key=key,
+            deduplication_status="new",
+            confidence_semantics=CONFIDENCE_SEMANTICS,
+            missing_fields=list(missing),
+            src_ip=src_ip,
+            dst_ip=dst_ip,
+        ))
     return alerts

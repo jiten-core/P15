@@ -1,40 +1,146 @@
 # DiodeGuard
 **AI-Based Detection of Cyber Threats in Unidirectional IP Traffic**
 
-DiodeGuard is a read-only, passive network-threat detection prototype for one-way monitoring enclaves. It consumes replayed flow/DNS/TLS metadata, computes incremental features, scores suspicious activity, and emits evidence-backed JSON alerts.
+DiodeGuard is a read-only, passive network-threat detection prototype for one-way monitoring enclaves. It consumes replayed flow/DNS/TLS metadata, computes incremental features with bounded streaming state, scores suspicious activity, and emits evidence-backed JSONL alerts. The implementation in this repository follows `docs/PRD.md` and `docs/TAD.md` (v0.1), including the post-MVP roadmap in `TODO.md` (adapters, sketches, baselines, ML bundle, collector, checkpoints, queue, retention, signing, health, worker, and ops/security docs).
 
 ## Architecture contract
-- **Read-only ingest:** no probes, handshakes, production callbacks, or mitigation commands.
-- **No decryption:** TLS/QUIC analysis uses metadata only.
-- **Streaming:** incremental windows and bounded state, not batch-only detection.
-- **Measurable performance:** benchmark event/s, represented Mbps, p50/p95 latency, CPU, and memory. No throughput claim is made until measured.
+- **Read-only ingest:** no probes, handshakes, production callbacks, inline enforcement, or mitigation commands. Every adapter, collector, and worker reads local files only.
+- **No decryption:** TLS/QUIC/DNS analysis uses metadata only. The passive PCAP/sFlow adapters parse packet headers and TLS ClientHello fields for a JA3-style fingerprint; payload bytes are discarded and never stored or inspected for content.
+- **Streaming:** pull-based incremental processing with event-time windows, bounded state, TTL expiry, bounded-cardinality sketches for high-cardinality unique counts, and explicit late-event handling.
+- **Explainable alerts:** every alert carries feature evidence, detector id/version, schema version, source id, deduplication key, confidence semantics, and a plain-language explanation.
+- **Measurable performance:** benchmark reports measured events/s, p50/p95/p99 latency, CPU, memory, represented Mbps, and input profile. No throughput claim is made without measurement.
+- **LLM-independent core:** detection is deterministic heuristics with an optional pure-Python model bundle path. An optional analyst copilot is explicitly opt-in and operates on structured alerts only.
 
 ## Quick start
 
 ```bash
 python -m venv .venv
+# Windows: .venv\Scripts\activate
 source .venv/bin/activate
 pip install -r requirements.txt
 python -m diodeguard.cli --input data/demo_flows.jsonl --output alerts.jsonl
 streamlit run dashboard/app.py
 ```
 
-## MVP detectors
-- DDoS-like flow-rate and source-diversity spikes
-- Repeated-flow C2 beaconing periodicity
-- DNS query entropy and length anomalies
-- Source fan-out / port-scan-like patterns
-- Outbound byte-ratio anomalies
-- TLS metadata fingerprint novelty (metadata only)
+Run tests:
 
-The starter uses synthetic JSONL replay and transparent heuristics as a working scaffold. Synthetic scores are not validated real-world probabilities.
-
-## Normalized event
-```json
-{"timestamp":"2026-12-19T10:00:00Z","flow_id":"f-001","src_ip":"198.51.100.10","dst_ip":"203.0.113.8","src_port":52100,"dst_port":443,"protocol":"TCP","bytes_out":1200,"bytes_in":800,"packets":12,"duration_ms":230,"event_type":"flow","tls_fingerprint":"ja4-demo-a"}
+```bash
+python -m pytest -q
 ```
 
-DNS records use `event_type=dns`, `query_name`, and optional `record_type`. Missing fields stay missing; the system must not infer encrypted payload content.
+The synthetic demo fixture is simulated traffic, not live production traffic. Heuristic confidence values are detector scores, not calibrated probabilities.
+
+## Implemented components
+
+### Input adapters (`diodeguard/adapters/`)
+- `JSONLAdapter` — streams normalized JSONL records; malformed lines/objects are counted and skipped safely.
+- `PCAPAdapter` — passive classic-PCAP metadata adapter (Ethernet/raw IP/Linux cooked, IPv4/IPv6, TCP/UDP). Extracts DNS question metadata and TLS ClientHello handshake metadata/SNI/JA3-style fingerprint. No sockets, no payload decryption. `pcapng` is rejected with a clear message.
+- `NetFlowAdapter` — passive NetFlow v5 and v9 parser. v9 decodes template/options/data flowsets, IPv4/IPv6 fields, variable-length fields, export/uptime timestamps, skips unresolved data templates safely, and retains templates across packets in the supplied file.
+- `IPFIXAdapter` — passive IPFIX (NetFlow v10) template/options/data-set parser with RFC 7011 enterprise IEs, IPv4/IPv6 fields, variable-length records, and export/observation timestamps.
+- `SFlowAdapter` — passive sFlow v5 datagram/flow-sample parser (flow samples and expanded flow samples) that reduces raw packet headers through the same non-decrypting header parser and discards payload bytes. sFlow has no wall-clock timestamp; pass `--sflow-base-epoch` (or `base_epoch`) for deterministic timestamp assignment.
+- `create_adapter()` / `--input-format auto` selects `jsonl`, `pcap`, `netflow`, `ipfix`, or `sflow` by extension and local file magic. Explicit `--input-format` overrides detection. All adapters implement the read-only `InputAdapter` contract; `run_adapter()` consumes events as a pull iterator (natural backpressure).
+
+### Normalization and schema (`diodeguard/schema.py`)
+- `NormalizedEvent` dataclass with validation; missing source fields stay `None` (never silently coerced to zero) and are reported in `missing_fields`.
+- Accepts flat metadata fields and optional nested `dns` / `tls` objects; documentation/test IP ranges are used in fixtures.
+- Alert schema required fields: `timestamp`, `flow_id`, `threat_class`, `confidence`, `severity`, `evidence_features`, `model_version`, `explanation`.
+- Additional TAD fields: `schema_version`, `detector_id`, `source_id`, `first_seen`, `last_seen`, `deduplication_key`, `deduplication_status`, `confidence_semantics`, `missing_fields`, `src_ip`, `dst_ip`.
+- TLS/DNS alerts include `metadata_only: True`, never a `payload`, and TLS alerts include `payload_decrypted: False`.
+
+### Streaming feature state (`diodeguard/features.py`, `diodeguard/sketches.py`)
+- Bounded deques/dictionaries with `max_events`, `max_keys`, `max_fanout`, TTL expiry, history caps, and observable eviction/expiry counters.
+- Event-time windows with a bounded lateness allowance (`max_lateness_seconds`, default 300s): out-of-order events within allowance are accepted; later events are counted as `late_dropped` and flagged degraded.
+- **Bounded-cardinality sketches:** unique-source counts use exact sets while a window holds fewer than `sketch_threshold` values (default 512); above that threshold a `LinearCountingSketch` (`sketch_bits`, default 16,384) estimates cardinality. Global and per-window features expose `unique_sources_is_estimate` so consumers know when a value is an estimate. `CountMinSketch` is available for bounded frequency estimation.
+- Feature families:
+  - **DDoS:** 1s/10s/60s destination/protocol window rates (flows/packets/bytes per second), unique sources, source entropy, protocol mix, destination concentration, SYN ratio when flags exist, rate change vs baseline.
+  - **C2 beaconing:** inter-arrival mean/std/CV, repeat count, interval regularity, destination-set size, byte/packet consistency, time-of-day consistency.
+  - **DGA / DNS tunneling:** query and label lengths, character entropy, trigram n-gram rarity, unique subdomains, record-type mix, query rate, response asymmetry when byte metadata is complete.
+  - **Encrypted metadata:** fingerprint prevalence/novelty, TLS version, packet-size/timing summaries, destination novelty; metadata only.
+  - **Port scan / recon:** unique destination hosts/ports over 10s/60s/300s windows, fan-out rate, distinct services, connection-outcome failure ratio when exporter provides outcomes.
+  - **Exfiltration:** outbound/inbound ratios, sustained outbound bytes/rate over 60s/300s/1800s, large-flow count, destination novelty, per-source baseline deviation (undefined when prior variance is zero), plus optional link/service baseline z-scores.
+- **Link/service baselines (`diodeguard/baselines.py`):** `LinkServiceBaseline` learns bounded online Welford mean/variance per observed link `(src_ip, dst_ip)` and service `(dst_ip, dst_port, protocol)` for bytes/packets/duration. Missing fields are skipped rather than treated as zero; state is bounded by key cap and TTL and persists to JSON. When `baseline_enabled` is true, `service_bytes_out_zscore` / `link_bytes_out_zscore` and sample counts are added to features and data-exfiltration evidence. (The baseline is causal/online: the current observation is scored against prior samples before updating.)
+
+### Detection and scoring (`diodeguard/detectors.py`, `diodeguard/alerts.py`)
+- Detector classes implement a common interface returning threat class, raw score/confidence, severity, evidence dictionary, reason, detector id, and model version.
+- MVP detectors cover all six classes: `ddos.rolling_window`, `recon.scan_fanout`, `c2.beacon_periodicity`, `dns.entropy_ngram`, `tls.metadata_rarity`, `exfil.directional_ratio`.
+- TLS metadata alerts require explicit rarity or correlated signals (fingerprint novelty + destination novelty + timing/size anomaly); they are risk indicators, never malware verdicts or payload inspection. Fingerprint alone is not a malware verdict.
+- Alert deduplication uses deterministic keys with a configurable fixed suppression window and bounded key state; suppressed duplicates are counted.
+- `JSONLAlertSink` writes validated append-only JSONL locally.
+
+### Pipeline, streaming, and backpressure (`diodeguard/pipeline.py`)
+- `StreamPipeline` validates/normalizes each event, updates bounded features and optional baselines, evaluates detectors, applies deduplication, validates emitted alerts, and tracks metrics (`processed`, `alerts_emitted`, `alerts_suppressed`, `malformed`, `late_dropped`, `late_accepted`, `dropped_events`, `degraded`, error samples).
+- Malformed JSON or invalid events are skipped by the streaming runner and counted; the stream continues safely.
+- `BoundedEventBuffer` provides bounded FIFO queueing with explicit drop accounting; `StreamPipeline.enqueue()` / `drain_buffer()` expose overload/degraded state. Synchronous replay is pull-based, so upstream replay naturally pauses.
+
+### Read-only collector (`diodeguard/collector.py`, `scripts/collect.py`)
+- `SpoolCollector` watches a local spool directory for dropped capture/export files (`*.jsonl`, `*.ndjson`, `*.pcap`, `*.cap`, `*.nf`, `*.netflow`, `*.nfv5`, `*.nfv9`, `*.nfv10`, `*.ipfix`, `*.sflow`, `*.sf`), skips temp/partial names and hidden files, and never modifies/deletes input files.
+- JSONL files are tailed by byte offset; an incomplete trailing line waits for the writer and is not consumed early. Binary files are parsed via the passive adapter factory and tracked by size + SHA-256 so unchanged completed files are skipped; changed files are re-ingested.
+- Durable state is written atomically to a JSON checkpoint (default `.diodeguard-collector-checkpoint.json` inside the spool directory). Malformed files/records are counted and reported without crashing the collector.
+- `scripts/collect.py --spool-dir DIR --once` processes visible files; omit `--once` to poll locally (optionally `--max-cycles N`, `--poll-seconds`). No outbound sockets are opened.
+
+### Dashboard (`dashboard/app.py`, `dashboard/logic.py`)
+Streamlit + Plotly dashboard with:
+1. **Overview:** replay/live-passive badge, source label, processed events and events/sec, pending lag/processing ms, alert counts by class/severity, degraded indicator.
+2. **Timeline:** alert timeline with class/severity marker coloring and confidence-scaled markers.
+3. **Alert feed:** filtered table with timestamp, class, severity, confidence, flow id, source/destination, detector, model version, and deduplication status.
+4. **Evidence detail:** feature JSON, detector/version/source, window/first-last seen, deduplication key, confidence semantics, missing fields, and optional advisory copilot.
+5. **Traffic behavior:** rate trend, directional bytes, DNS length/entropy, scan fan-out, beacon interval summaries from in-session replay metadata.
+6. **Benchmark panel:** runs the local replay benchmark and displays measured values.
+7. **Replay controls:** start/resume, pause, reset, speed (events/tick), tick interval for the local synthetic fixture.
+
+Alert filters cover threat class, severity, confidence range, time range (all / last 1m / last 5m / custom ISO), and free-text search. Live mode is marked disabled unless `DIODEGUARD_PASSIVE_ADAPTER` points to a local passive metadata file, in which case it loads a read-only local snapshot clearly labeled as passive-adapter snapshot. It never opens outbound network connections.
+
+### Optional analyst copilot (`diodeguard/copilot.py`)
+- Disabled by default; local deterministic summary always works offline.
+- External LLM call requires explicit opt-in and `OPENAI_API_KEY`.
+- Input is sanitized to allowlisted structured alert fields; payload/secret keys are stripped recursively.
+- Outputs summary, evidence citations, investigation questions, uncertainty statement, and advisory-only flags; it never performs detection, probing, blocking, or decryption.
+
+### Model progression and per-class bundle (`diodeguard/models/`)
+- Reproducible labeled-data pipeline with time-ordered split, median imputation, standardization, pure-Python logistic classifier with class weighting, Platt calibration on validation data, and JSON artifact save/load.
+- Evaluation reports precision, recall, F1, PR-AUC, false-positive rate, and mean detection delay when timestamps/detection timestamps are supplied.
+- Optional **scikit-learn Isolation Forest** adapter: fits on benign training rows, exports trees into the JSON artifact, and scores them with pure-Python path-length logic in `inference.py`. Requires `scikit-learn` only at training time.
+- Optional **LightGBM** adapter: exports boosted trees into the JSON artifact and scores them with pure-Python GBDT tree traversal. Requires `lightgbm` only at training time.
+- Optional model paths raise a clear `ImportError` naming the missing package when the dependency is absent; `inference.py` never imports scikit-learn or LightGBM. In this environment scikit-learn/LightGBM are not installed; the optional training paths and handcrafted exported-tree artifacts are covered by tests for ImportError behavior and pure-Python scoring.
+- **Per-class bundle (`diodeguard/models/bundle.py`, `scripts/train_models.py`):** trains one-vs-rest models for each of the six threat classes, evaluates candidates per class, selects the best candidate by validation score (auto mode tries logistic plus any installed optional adapters, recording skipped candidates with reasons), writes `<class>.json` + `bundle.json` manifest + `evaluation_report.json` with per-class and macro metrics. Bundle scores are calibrated only on the local labeled validation split.
+- **Deterministic labeled synthetic dataset (`diodeguard/synthetic.py`):** generates interleaved benign + six-class feature records for local ML exercises and tests; all reported synthetic metrics are fixture-only and explicitly not production accuracy.
+- Model-ready feature export (`diodeguard/models/export.py`) flattens each event's feature snapshot into numeric columns, preserves missing values as `null` rather than zero, keeps optional `label`/`target` and `threat_class`/`scenario_id` metadata, and includes no raw payloads:
+  - On the demo fixture the export reports 114 columns across 64 records (each per-event snapshot has 112 base keys plus dynamic mix keys such as `protocol_mix.UDP` and `dns_record_type_mix.TXT`), including nested paths such as `ddos_windows.1s.flows_per_sec`, `exfil_by_window.300s.out_in_ratio`, and `tls_packet_size_summary.packet_size_cv`.
+  - Source input can be JSONL, PCAP, NetFlow v5/v9, IPFIX, or sFlow (`--input-format auto` detects by extension/magic).
+- Train from labeled JSONL (records with binary `label` and flat or nested `features`) or generate/train a per-class bundle:
+
+```bash
+# Export feature snapshots (labels preserved when present in input records)
+python -m diodeguard.models.export --input data/demo_flows.jsonl --output features.jsonl
+# Single binary artifact path (pure-Python logistic by default)
+python -m diodeguard.models.train --input labeled_features.jsonl --output model.json
+# Per-class one-vs-rest bundle using generated synthetic fixture data
+python scripts/train_models.py --output-dir models_bundle --synthetic-samples-per-class 120 --epochs 400
+# Per-class bundle from a labeled dataset
+python scripts/train_models.py --dataset labeled_features.jsonl --output-dir models_bundle
+```
+
+### Production and operations increment
+- **Configuration (`diodeguard/config.py`):** `RuntimeConfig` JSON file plus `DIODEGUARD_*` environment overrides with type coercion and validation (state caps, sketch settings, queue limits, retention, poll interval, paths). Sample: `docs/runtime_config.example.json`.
+- **Checkpoints (`diodeguard/checkpoint.py`):** atomic pipeline checkpoint save/restore covering feature state, deduplicator, metrics, bounded buffer, baseline, last event/features, stream offset, and arbitrary stream state. CLI supports `--checkpoint-out` / `--checkpoint-in` (resuming appends to the alert file); `--config` and `--checkpoint-in` cannot be combined because the checkpoint carries its own config.
+- **Durable local queue (`diodeguard/queue.py`):** `Broker` ABC with `InMemoryBroker` (bounded FIFO) and `DurableLocalQueue` (append-only local JSONL file with atomic `.state.json` sidecar offsets/counters). Enforces `max_items` and `max_bytes` with drop accounting; tracks malformed records; recovers complete records appended externally and truncates an incomplete trailing record before publishing; supports `fsync`. `drain_broker_into_pipeline()` feeds batches through the pipeline.
+- **Retention/rotation (`diodeguard/retention.py`, `scripts/retention.py`):** bounded alert JSONL file by max age, max alert count, and max serialized bytes; keeps retained lines verbatim, drops malformed lines with counts, rotates numbered backups up to `max_backups`, and rewrites atomically.
+- **Artifact signing (`diodeguard/signing.py`, `scripts/sign_artifact.py`):** detached HMAC-SHA256 manifest (`.sig.json`) containing artifact name, size, SHA-256, algorithm, timestamp, key fingerprint, and HMAC over the canonical manifest fields. Complements (does not replace) SHA-256 content checks; key provided via `--key`, `--key-file`, or `DIODEGUARD_SIGNING_KEY`. `verify` exits non-zero on mismatch. Keys are shared-secret; manifest creator identity is not authenticated.
+- **Health/metrics (`diodeguard/health.py`, `scripts/health_server.py`):** read-only health snapshot combining pipeline/collector/queue state into `status`, `degraded`, `degraded_reasons`, uptime, and metrics. Health state can be written atomically by workers. `scripts/health_server.py` (outside the core path) binds **loopback hosts only** and serves read-only `GET`/`HEAD` `/health` and `/metrics`; other methods return `405` (bounded request-body drain), unknown paths `404`, loader failures `503`.
+- **Worker runtime (`diodeguard/worker.py`, `scripts/run_worker.py`):** config-driven `WorkerRuntime` combining optional spool collection, durable queue draining, alert writing, retention, pipeline checkpointing, and health-state writing per cycle. Supports `--cycles N` or `--forever` (sleeps when idle), with CLI path overrides.
+- **Self-contained operations demo (`scripts/example_operations.py`):** runs synthetic spool → byte-offset tail continuation → worker cycles 1–3 → checkpoint/health/retention → HMAC signing/verification. Latest local run: 256 events cycle 1 (12 alerts), 384 total cycle 2 (12 alerts), 0 new cycle 3, all signatures verified.
+
+## Input event example
+```json
+{"timestamp":"2026-12-19T10:00:00Z","flow_id":"f-001","src_ip":"198.51.100.10","dst_ip":"203.0.113.8","src_port":52100,"dst_port":443,"protocol":"TCP","bytes_out":1200,"bytes_in":800,"packets":12,"duration_ms":230,"event_type":"flow","tls_fingerprint":"ja3-demo-a"}
+```
+
+Nested metadata is also accepted:
+```json
+{"timestamp":"2026-12-19T10:00:00Z","flow_id":"dns-001","src_ip":"198.51.100.20","dst_ip":"203.0.113.53","dns":{"query_name":"example.test","record_type":"TXT"},"tls":{"fingerprint":"ja3-demo","version":"TLS1.3"}}
+```
+
+Missing fields stay missing; the system must not infer encrypted payload content.
 
 ## Alert schema
 ```json
@@ -44,49 +150,197 @@ DNS records use `event_type=dns`, `query_name`, and optional `record_type`. Miss
   "threat_class": "ddos",
   "confidence": 0.91,
   "severity": "high",
-  "evidence_features": {"flows_per_window": 2400, "unique_sources": 1800},
+  "evidence_features": {"flows_per_sec": 24.0, "unique_sources": 1800},
   "model_version": "heuristics-v0.1",
-  "explanation": "Observed flow rate and source diversity exceeded the configured baseline."
+  "explanation": "High event volume with broad source diversity or a sharp flow-rate change was observed in the rolling metadata window.",
+  "schema_version": "1.0",
+  "detector_id": "ddos.rolling_window",
+  "source_id": "jsonl-replay",
+  "first_seen": "2026-12-19T10:00:00Z",
+  "last_seen": "2026-12-19T10:00:05Z",
+  "deduplication_key": "2b7c1f0b8f...",
+  "deduplication_status": "new",
+  "confidence_semantics": "heuristic_score_uncalibrated",
+  "missing_fields": ["direction"],
+  "src_ip": "198.51.100.10",
+  "dst_ip": "203.0.113.8"
 }
 ```
 
-Confidence is a detector score, not a calibrated probability until validated against labelled data.
+### Confidence semantics
 
-## Feature plan
+The `confidence_semantics` field makes the meaning of every score explicit:
+
+| Value | Meaning |
+|---|---|
+| `heuristic_score_uncalibrated` | Default alert value. A deterministic detector score normalized to 0–1 for UI ranking; **not** a calibrated probability and not proof of compromise. |
+| `model_score_uncalibrated` | Score from a model artifact without held-out calibration; still a ranking/triage score, not a calibrated probability. |
+| `calibrated_model_probability` | Model score after Platt calibration on held-out validation data; only as trustworthy as the validation distribution and sample size. |
+
+Rule-based MVP alerts never claim calibrated confidence. Detector/model version is recorded in `model_version` and `detector_id`.
+
+## Feature plan summary
 
 | Threat | Incremental features | Candidate method |
 |---|---|---|
-| DDoS | Flow/packet/byte rate per 5s; unique source count; source entropy; protocol and destination concentration | Robust baseline + threshold; Isolation Forest later |
-| C2 beaconing | Per source-destination inter-arrival mean, coefficient of variation, repeated count over 5–15m | Periodicity score; sequence model later |
-| DGA / DNS tunnel | Query length, character entropy, distinct-label ratio, digit ratio, record-type mix, n-gram score | Entropy baseline; LightGBM with labelled data |
-| Encrypted malware metadata | JA3/JA4 novelty, destination prevalence, packet-size/timing summaries when present | Metadata rarity + supervised classifier; never decrypt |
-| Port scan | Unique destination ports/hosts per source over 30–60s; fan-out rate | Cardinality thresholds / sketches |
-| Exfiltration | Outbound/inbound byte ratio, sustained outbound volume, destination novelty, time-of-day deviation | Robust anomaly score / Isolation Forest |
+| DDoS | Flow/packet/byte rate per 1s/10s/60s; unique source count (sketch above threshold); source entropy; protocol/destination concentration; SYN ratio; rate change vs baseline | Robust baseline + threshold; optional Isolation Forest |
+| C2 beaconing | Per source-destination inter-arrival mean/std/CV, repeat count, regularity, byte/packet consistency, destination-set size, time-of-day consistency | Periodicity rules/score; sequence model later |
+| DGA / DNS tunnel | Query/label length, character entropy, trigram n-gram rarity, unique subdomains, record-type mix, query rate, response asymmetry | Entropy/ngram baseline; labeled classifier path |
+| Encrypted malware metadata | JA3-style fingerprint novelty/prevalence, TLS version, destination novelty, packet-size/timing summaries | Metadata correlation + optional classifier; never decrypt |
+| Port scan | Unique destination hosts/ports per source over 10s/60s/300s; fan-out rate; distinct services; outcome ratio when present | Cardinality thresholds + bounded sketches |
+| Exfiltration | Outbound/inbound byte ratio, sustained outbound volume/rate, large-flow count, destination novelty, baseline deviation, link/service z-scores | Anomaly score + online baselines |
 
-## Validation
-- Split by time and capture/source to limit leakage.
-- Report per-class precision, recall, F1, PR-AUC, false alerts/hour, and detection latency.
-- Use class weights for rare labelled threats; treat unsupervised scores as triage, not ground truth.
-- Calibrate supervised scores on a held-out set (isotonic or Platt scaling).
-- Benchmark on the actual demo machine with fixed replay input and publish the measured values.
+## Configuration, worker, and operations quick reference
+
+Full deployment/operations details, security guidance, and sample commands are in [`docs/OPERATIONS.md`](docs/OPERATIONS.md) and [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md).
+
+```bash
+# Collector: process local spool files once with durable checkpoint
+python scripts/collect.py --spool-dir spool --checkpoint spool/collector.json --output alerts.jsonl --once
+# Worker: spool or durable queue + checkpoint + health state + retention
+python scripts/run_worker.py --config docs/runtime_config.example.json --cycles 3
+# Retention: bounded rotation of alert JSONL
+python scripts/retention.py --alerts alerts.jsonl --max-alerts 1000 --max-file-bytes 5000000 --max-backups 3
+# Signing: generate key, sign artifacts, verify (use --key-file or DIODEGUARD_SIGNING_KEY)
+python scripts/sign_artifact.py keygen --output signing.key
+python scripts/sign_artifact.py sign --path alerts.jsonl --key-file signing.key
+python scripts/sign_artifact.py verify --path alerts.jsonl --key-file signing.key
+# Health endpoint (loopback only, read-only GET/HEAD)
+python scripts/health_server.py --state var/health.json --port 8787
+# Checkpoint resume via CLI (appends to output alert file)
+python -m diodeguard.cli --input data/demo_flows.jsonl --output alerts.jsonl --checkpoint-out state.json
+python -m diodeguard.cli --input data/demo_flows.jsonl --output alerts.jsonl --checkpoint-in state.json
+# End-to-end local synthetic operations demo
+python scripts/example_operations.py --output-dir ops_demo
+```
 
 ## Benchmark
 
-Run the local replay benchmark:
-
 ```bash
 python scripts/benchmark.py --input data/demo_flows.jsonl
+# optional report file:
+python scripts/benchmark.py --input data/demo_flows.jsonl --output benchmark_report.json
+# sustained replay: repeat the input stream with monotonic timestamp offsets
+python scripts/benchmark.py --input data/demo_flows.jsonl --repeat 156 --output benchmark_sustained.json
+# deterministic synthetic corpus (default 20,000 events with --synthetic-events)
+python scripts/benchmark.py --synthetic-events 20000 --output benchmark_synthetic.json
+# overload/bounded-state stress exercise
+python scripts/stress_benchmark.py --events 20000 --buffer-capacity 64 --max-events 512 --max-keys 256 --output stress_report.json
 ```
 
-It reports measured events/s, per-event p50/p95 processing latency, and represented Mbps when capture timestamps span a non-zero duration. Results are specific to the machine and replay corpus; no throughput target is claimed until measured.
+The benchmark report includes events, alerts, dataset size (`dataset_size_bytes`, `dataset_events`, `input_profile` with SHA-256, source/stream line counts, capture bounds, total flow bytes), wall time, events/sec, p50/p95/p99/max processing latency, represented Mbps (when capture timestamps span non-zero duration), CPU seconds, peak Python memory, pipeline metrics, target-met flags, and environment details. Results are specific to the machine, workload, and replay corpus; rerun on your target machine and do not treat synthetic corpora as production throughput or accuracy.
+
+### Local measured example (not a production claim)
+Measured on the synthetic fixture (`data/demo_flows.jsonl`, 15,278 bytes, 64 events, 310s capture span, 289,360 flow bytes) on **Windows 11 build 26300 / Python 3.15.3 / Intel64 Family 6 Model 183, 20 logical CPUs**. The sustained run repeats the stream 156× with monotonic timestamp offsets (9,984 events; 2,373,383 replay stream bytes; 48,515s represented capture span):
+
+| Metric | Single pass (64 events) | Sustained repeat (9,984 events) |
+|---|---|---|
+| Alerts emitted | 10 | 10,181 |
+| Wall time | 0.006 s | 1.99 s |
+| Throughput | 10,237 events/sec | 5,025 events/sec |
+| Processing latency p50 / p95 / p99 / max | 0.095 / 0.155 / 0.197 / 0.206 ms | 0.164 / 0.407 / 0.603 / 0.752 ms |
+| Represented Mbps | 0.0075 | 0.0074 |
+| CPU seconds | — | 1.95 |
+| Peak Python memory (tracemalloc) | 326 KB | 867 KB |
+| Malformed / late-dropped / dropped | 0 / 0 / 0 | 0 / 0 / 0 |
+| Deduplication suppressed | 22 | 3,742 |
+
+Three additional fresh isolated sustained timing-only runs measured **5,334, 5,518, and 5,698 events/sec** (p95 0.35–0.37 ms), while a later timing-only run executed concurrently with the dashboard AppTest measured **4,228 events/sec** (p95 0.38 ms) due to host contention. The repeated-fixture synthetic benchmark therefore meets the prototype 5,000 events/sec throughput goal and sub-millisecond p95 target in isolated local runs on this machine, but results are machine-load and workload dependent and are not a deployment guarantee.
+
+A deterministic 20,000-event synthetic corpus benchmark (`--synthetic-events 20000`, seed 1337) measured 20,000 events, 1,918 alerts, 702.83 events/sec, p50/p95/p99/max latency 1.116 / 2.510 / 3.529 / 7.478 ms, 1.48 represented Mbps, 28.46 s wall time, 27.92 CPU seconds, and 25.7 MB peak Python memory. The p95 latency target is met, but the 5,000 events/sec throughput target is **not** met on that high-diversity synthetic workload, which churns state and evicts keys more than the repeated fixture. Do not generalize either result beyond its workload.
+
+Stress overloading (`scripts/stress_benchmark.py --events 20000 --buffer-capacity 64 --max-events 512 --max-keys 256`, synthetic) demonstrated:
+- Overload: offered 256 events to a capacity-64 buffer → 64 buffered, **192 dropped**, `degraded=true`; draining processed the 64 buffered events (4 alerts) and kept queue depth 0.
+- Bounded state limits respected: events 512, pairs/sources/destinations/dest-proto/DNS clients ≤256, DNS n-grams ≤8192; 60,047 evictions counted.
+- 20,000-event processing under tracemalloc: 1,257 alerts, 42.86 s, peak Python memory **4.3 MB**, no processing degraded flag. Tracemalloc adds significant timing overhead.
 
 ## Tests
+
+The pytest suite currently contains **114 tests** (latest local run: `114 passed`). Coverage includes schema/normalization, missing fields, feature windows, TTL/state caps, sketches and exact-vs-estimate flags, timestamp ordering/late policy, detector positives and benign counterexamples, alert schema validation, event-by-event streaming, malformed-input handling, deduplication, bounded buffer/overload state, replay regression with six-class coverage and deterministic evidence, JSONL/PCAP/NetFlow v5/v9/IPFIX/sFlow adapters, collector spooling/checkpointing, benchmark, synthetic generators/stress, baselines, models/calibration/evaluation, per-class ML bundle, copilot guardrails, dashboard logic, configuration/checkpoints/queue/retention/signing/health/worker/CLI resume, and expanded safety review checks.
+
 ```bash
-pytest -q
+python -m pytest -q
 ```
 
-## Production path
-Add passive PCAP/Zeek and NetFlow/IPFIX/sFlow adapters, bounded state expiry and partitioning, validated per-class models, observability/backpressure metrics, and signed/exportable evidence records. An optional analyst copilot may summarize structured alerts; it must never make the core detection decision.
+GitHub Actions runs `pip install -r requirements.txt` and `python -m pytest -q` on Python 3.11.
+
+## Repository layout
+```text
+P15/
+  README.md
+  TODO.md
+  requirements.txt
+  diodeguard/
+    schema.py          # normalized events and alert contract
+    features.py        # bounded streaming feature state + sketch-backed unique counts
+    sketches.py        # LinearCountingSketch / CountMinSketch
+    baselines.py       # bounded link/service online baselines + JSON persistence
+    detectors.py       # detector interface and MVP detectors
+    pipeline.py        # incremental orchestration, metrics, buffer, safe processing
+    alerts.py          # deduplication, JSONL alert sink, loader
+    cli.py             # replay CLI (formats, config, checkpoint, baseline flags)
+    checkpoint.py      # atomic pipeline checkpoint save/restore
+    config.py          # RuntimeConfig JSON + DIODEGUARD_* env overrides
+    collector.py       # read-only local spool collector with durable checkpoint
+    queue.py           # Broker ABC, InMemoryBroker, DurableLocalQueue
+    retention.py       # bounded alert rotation (age/count/bytes)
+    signing.py         # detached HMAC-SHA256 artifact manifests
+    health.py          # read-only health/metrics snapshots
+    worker.py          # config-driven spool/queue worker runtime
+    synthetic.py       # deterministic synthetic traffic/feature datasets
+    stress.py          # overload + bounded-state stress benchmark
+    benchmark.py       # reusable measured benchmark
+    copilot.py         # optional advisory copilot (opt-in)
+    safety.py          # machine-readable safety boundary
+    adapters/
+      base.py
+      jsonl.py
+      pcap.py
+      netflow.py       # v5 + v9 templates/options/data
+      ipfix.py         # RFC 7011 templates/options/data + enterprise IEs
+      sflow.py         # sFlow v5 flow samples (header metadata only)
+    models/
+      train.py         # logistic + optional isolation_forest/lightgbm adapters
+      inference.py     # pure-Python scoring (linear, exported forest/GBDT trees)
+      export.py        # model-ready feature export
+      bundle.py        # per-class one-vs-rest bundle + evaluation report
+  dashboard/
+    app.py
+    logic.py
+  data/
+    demo_flows.jsonl
+  scripts/
+    benchmark.py
+    stress_benchmark.py
+    collect.py
+    run_worker.py
+    example_operations.py
+    retention.py
+    sign_artifact.py
+    health_server.py
+    train_models.py
+  tests/               # 114 tests across 18 test modules
+  docs/
+    PRD.md
+    TAD.md
+    ARCHITECTURE.md
+    DEMO_SCRIPT.md
+    OPERATIONS.md
+    SECURITY_REVIEW.md
+    runtime_config.example.json
+```
+
+## Production path and deployment boundary
+The repository includes local production-increment primitives: runtime config with env overrides, checkpoint/resume, a durable bounded local queue, read-only spool collector, bounded alert retention, detached HMAC-signed artifact manifests, health/metrics snapshots with a loopback-only read-only endpoint, and a config-driven worker. A real deployment still needs site-specific sensor/export integration, validated per-class models trained on representative labeled traffic, key management, host hardening/least-privilege file permissions, storage capacity planning, and monitoring. Sensors/exporters feed metadata through a one-way transfer or data diode into an enclave-owned collector; dashboard, health endpoint, and optional copilot remain inside the enclave or an explicitly reviewed approved data path. No component may initiate traffic toward the monitored production network.
+
+## Known limitations
+- Metadata-only indicators are probabilistic and may miss threats that blend into normal behavior.
+- Heuristic scores are not calibrated probabilities; synthetic fixtures validate behavior, demo flow, and code paths, not field accuracy. Synthetic ML evaluation metrics (even those reporting 1.0 on generated fixtures) are not production accuracy.
+- PCAP adapter supports classic PCAP (not pcapng) and basic IPv4/IPv6 headers. NetFlow/IPFIX/sFlow adapters decode common template/IE/header metadata subsets, skip unresolved templates safely, and do not implement every vendor option template or full packet capture semantics; IPFIX/sFlow enterprise/vendor extensions beyond known IEs are ignored. sFlow timestamps rely on an explicit base epoch.
+- Optional scikit-learn/LightGBM training dependencies are not installed in the default test environment; the default ML/evaluation path is pure-Python logistic + bundle, and exported tree artifacts are scored without those libraries. Install the optional packages to train those model types.
+- Collector/queue/worker/health/signing are local-process and local-file components; the durable queue is not a distributed broker, the health server is loopback-only and unauthenticated, retention operates on a single active alert file plus numbered backups, and HMAC signing requires shared-secret key management and is not asymmetric identity attestation.
+- Benchmark results depend heavily on workload and machine: repeated-fixture synthetic replay reached ~5,025–5,698 events/sec locally while the high-diversity 20k synthetic corpus measured ~703 events/sec; neither is a production guarantee. All results should be re-measured on target hardware with representative traffic.
+- The expanded safety AST test scans core modules for forbidden network/crypto/control imports and enforces stdlib-only core with lazy optional ML imports in `models/train.py`; new core code must preserve this boundary. Operational scripts are outside the core boundary but currently use stdlib/local files only except the explicitly loopback-only health server.
 
 ## Disclaimer
-Hackathon prototype only. It does not send traffic to monitored systems, block traffic, modify production state, or decrypt payloads.
+Prototype for local evaluation. It does not send traffic to monitored systems, block traffic, modify production state, or decrypt payloads.
