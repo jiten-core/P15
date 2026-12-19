@@ -50,3 +50,39 @@ def test_regular_beacon_intervals():
         }
         alerts.extend(p.process(event))
     assert any(a["threat_class"] == "c2_beaconing" for a in alerts)
+
+def test_ddos_diverse_source_burst():
+    p = StreamPipeline()
+    alerts = []
+    for i in range(35):
+        event = {
+            "timestamp": "2026-01-01T00:00:00Z", "flow_id": f"ddos-{i}",
+            "src_ip": f"198.51.100.{i+1}", "dst_ip": "203.0.113.10",
+            "dst_port": 443, "bytes_out": 500, "bytes_in": 100
+        }
+        alerts.extend(p.process(event))
+    assert any(a["threat_class"] == "ddos" for a in alerts)
+
+def test_source_fanout_scan_signal():
+    p = StreamPipeline()
+    alerts = []
+    for i in range(22):
+        event = {
+            "timestamp": "2026-01-01T00:00:00Z", "flow_id": f"scan-{i}",
+            "src_ip": "198.51.100.240", "dst_ip": f"203.0.113.{i+1}",
+            "dst_port": 1000+i, "bytes_out": 100, "bytes_in": 0
+        }
+        alerts.extend(p.process(event))
+    assert any(a["threat_class"] == "reconnaissance" for a in alerts)
+
+def test_tls_metadata_anomaly_does_not_require_payload():
+    p = StreamPipeline()
+    event = {
+        "timestamp": "2026-01-01T00:00:00Z", "flow_id": "tls-meta-1",
+        "src_ip": "198.51.100.5", "dst_ip": "203.0.113.5",
+        "dst_port": 443, "tls_fingerprint": "ja4-test-rare",
+        "tls_fingerprint_rare": True
+    }
+    alerts = p.process(event)
+    match = [a for a in alerts if a["threat_class"] == "encrypted_session_anomaly"]
+    assert match and match[0]["evidence_features"]["metadata_only"] is True
