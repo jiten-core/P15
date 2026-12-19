@@ -70,6 +70,16 @@ Confidence is a detector score, not a calibrated probability until validated aga
 - Calibrate supervised scores on a held-out set (isotonic or Platt scaling).
 - Benchmark on the actual demo machine with fixed replay input and publish the measured values.
 
+## Benchmark
+
+Run the local replay benchmark:
+
+```bash
+python scripts/benchmark.py --input data/demo_flows.jsonl
+```
+
+It reports measured events/s, per-event p50/p95 processing latency, and represented Mbps when capture timestamps span a non-zero duration. Results are specific to the machine and replay corpus; no throughput target is claimed until measured.
+
 ## Tests
 ```bash
 pytest -q
