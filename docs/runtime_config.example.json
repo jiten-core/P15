@@ -25,5 +25,13 @@
   "retention_max_alerts": 100000,
   "retention_max_age_days": 14,
   "retention_max_backups": 3,
-  "log_level": "INFO"
+  "log_level": "INFO",
+  "log_path": "var/logs/worker.log",
+  "log_max_bytes": 10485760,
+  "log_backup_count": 5,
+  "lock_path": "var/state/worker.lock",
+  "min_free_bytes": 0,
+  "siem_export_path": "var/exports/alerts.cef",
+  "siem_export_format": "cef",
+  "siem_export_append": true
 }

@@ -56,7 +56,22 @@ python scripts/health_server.py --state var/health.json --port 8787
 python scripts/stress_benchmark.py --events 20000 --buffer-capacity 64 --max-events 512 --max-keys 256
 ```
 
-Highlight that the operations demo shows spool byte-offset tailing across cycles, an atomic pipeline checkpoint, health state, alert retention, and HMAC-SHA256 signature verification. Note the health endpoint is loopback-only and unauthenticated by design for local operation; the collector/worker never open outbound sockets.
+Highlight that the operations demo shows spool byte-offset tailing across cycles, an atomic pipeline checkpoint, health state, alert retention, and HMAC-SHA256 signature verification. Note the health endpoint is loopback-only and read-only; optional `--token-file`/`DIODEGUARD_HEALTH_TOKEN` and user-supplied `--tls-cert`/`--tls-key` can be added for local auth/TLS, but without a token it is unauthenticated local-only. The collector/worker never open outbound sockets.
+
+```bash
+# 6) Real-world readiness increment (all local files, synthetic/sample inputs)
+# Zeek ingestion + strict validation report
+python -m diodeguard.cli --input var/zeek/dns.log --input-format zeek --output var/alerts.jsonl
+python scripts/validate_data.py --input var/zeek/dns.log --output var/reports/validation.json --strict
+# Local SIEM export (CEF/ECS/CSV/JSONL; no network)
+python scripts/export_alerts.py --input var/alerts.jsonl --output var/exports/alerts.cef --format cef --append
+# Preflight, service definition render (never installed), and synthetic soak check
+python scripts/preflight.py --config docs/runtime_config.example.json
+python scripts/render_service.py --config docs/runtime_config.example.json --output var/service/diodeguard.service --kind systemd
+python scripts/soak_test.py --events 2000 --output var/reports/soak.json
+```
+
+Emphasize that validation label metrics depend on supplied labels and are not production accuracy claims, soak metrics are local synthetic checks only, service renderers never install/elevate anything, and all new components preserve the passive/read-only, metadata-only, no-payload boundary.
 
 ## Demo reliability
 - The fixture is deterministic and committed; replay is incremental event-by-event with bounded feature state.

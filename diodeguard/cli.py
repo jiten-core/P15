@@ -31,10 +31,10 @@ def main() -> None:
     parser.add_argument("--output", default="alerts.jsonl")
     parser.add_argument(
         "--input-format",
-        choices=("auto", "jsonl", "pcap", "netflow", "ipfix", "sflow"),
+        choices=("auto", "jsonl", "pcap", "netflow", "ipfix", "sflow", "zeek"),
         default="auto",
         help=(
-            "passive input adapter format (auto sniffs PCAP/NetFlow v5/v9/IPFIX/sFlow "
+            "passive input adapter format (auto sniffs PCAP/NetFlow v5/v9/IPFIX/sFlow/Zeek "
             "files and defaults to JSONL)"
         ),
     )

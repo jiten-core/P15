@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .features import DEFAULT_SKETCH_BITS, DEFAULT_SKETCH_THRESHOLD, FeatureConfig
+from .exporters import SUPPORTED_EXPORT_FORMATS
 from .pipeline import PipelineConfig, StreamPipeline
 from .retention import RetentionPolicy
 
@@ -26,6 +27,9 @@ _INT_FIELDS = {
     "retention_max_file_bytes",
     "retention_max_alerts",
     "retention_max_backups",
+    "log_max_bytes",
+    "log_backup_count",
+    "min_free_bytes",
 }
 _FLOAT_FIELDS = {
     "suppression_seconds",
@@ -34,7 +38,7 @@ _FLOAT_FIELDS = {
     "poll_seconds",
     "retention_max_age_days",
 }
-_BOOL_FIELDS = {"baseline_enabled"}
+_BOOL_FIELDS = {"baseline_enabled", "siem_export_append"}
 _OPTIONAL_FIELDS = {
     "checkpoint_path",
     "queue_path",
@@ -44,6 +48,9 @@ _OPTIONAL_FIELDS = {
     "retention_max_file_bytes",
     "retention_max_alerts",
     "retention_max_age_days",
+    "lock_path",
+    "log_path",
+    "siem_export_path",
 }
 _STRING_FIELDS = {
     "source_id",
@@ -54,6 +61,10 @@ _STRING_FIELDS = {
     "checkpoint_path",
     "health_state_path",
     "log_level",
+    "lock_path",
+    "log_path",
+    "siem_export_path",
+    "siem_export_format",
 }
 
 
@@ -85,6 +96,14 @@ class RuntimeConfig:
     retention_max_age_days: float | None = None
     retention_max_backups: int = 3
     log_level: str = "INFO"
+    log_path: str | None = None
+    log_max_bytes: int = 10 * 1024 * 1024
+    log_backup_count: int = 5
+    lock_path: str | None = None
+    min_free_bytes: int = 0
+    siem_export_path: str | None = None
+    siem_export_format: str = "cef"
+    siem_export_append: bool = True
 
     def __post_init__(self) -> None:
         self.validate()
@@ -113,6 +132,17 @@ class RuntimeConfig:
             raise ValueError("alerts_path must not be empty")
         if int(self.retention_max_backups) < 0:
             raise ValueError("retention_max_backups must be >= 0")
+        if int(self.log_max_bytes) < 1024:
+            raise ValueError("log_max_bytes must be >= 1024")
+        if int(self.log_backup_count) < 0:
+            raise ValueError("log_backup_count must be >= 0")
+        if int(self.min_free_bytes) < 0:
+            raise ValueError("min_free_bytes must be >= 0")
+        if str(self.siem_export_format).lower() not in SUPPORTED_EXPORT_FORMATS:
+            raise ValueError(
+                "siem_export_format must be one of "
+                + ", ".join(SUPPORTED_EXPORT_FORMATS)
+            )
         if self.retention_max_file_bytes is not None and int(self.retention_max_file_bytes) < 1:
             raise ValueError("retention_max_file_bytes must be >= 1")
         if self.retention_max_alerts is not None and int(self.retention_max_alerts) < 0:

@@ -141,7 +141,18 @@ Tracks implementation of `docs/TAD.md` (v0.1) one section at a time, including t
 - [x] Deployment boundary / operations documentation (`docs/OPERATIONS.md`), sample config, config-driven `WorkerRuntime`, and example run script (`scripts/example_operations.py`)
 
 ### E. Closeout
-- [x] Full test suite (`114 passed`), CLI replay, feature export, benchmark, safety tests, and dashboard regression verification
+- [x] Full test suite (latest `139 passed` across 21 modules, including real-world increment tests), CLI replay, feature export, benchmark, safety tests, and dashboard regression verification
 - [x] Update README / TAD implementation notes / demo script with all new capabilities and honest limitations
 - [x] Commit local roadmap work with a clear message
 - [ ] Remote push / PR #1 merge / GitHub issue closeout (blocked: no GitHub authentication available in this environment; run `gh auth login` and push/merge from a network-enabled authenticated session)
+
+### F. Real-world readiness increment (local)
+- [x] Zeek TSV/JSON passive adapter for `conn`/`dns`/`ssl` logs, factory/CLI auto-detection, collector `.log`/`.zeek` tailing with persisted Zeek header state, skipped-log accounting
+- [x] Real-data validation report (`diodeguard/validation.py`, `scripts/validate_data.py`) covering parse/missingness/timestamp/distributions/bounded state/optional label metrics and `--strict`
+- [x] Local SIEM alert exporters (`diodeguard/exporters.py`, `scripts/export_alerts.py`) for CEF/ECS/CSV/JSONL with overwrite/append and worker `siem_export_*` integration; no network transport
+- [x] Service operations hardening: read-only preflight (`scripts/preflight.py`), rotating logs, cross-process single-instance lock, disk-free guard, per-cycle error containment/degraded reasons, graceful SIGTERM/SIGINT/SIGBREAK shutdown; generated systemd/Windows service definitions (`scripts/render_service.py`, never installs/elevates)
+- [x] Deterministic synthetic soak/continuity harness (`diodeguard/soak.py`, `scripts/soak_test.py`) for latency/memory/bounded-state/alert-invariant/checkpoint-restore checks
+- [x] Loopback-only health endpoint optional bearer auth (`--token`, `--token-file`, `DIODEGUARD_HEALTH_TOKEN`) and optional user-supplied TLS (>= 1.2), preserving read-only `GET`/`HEAD`
+- [x] Local verification: `139 passed`; smoke checks passed for CLI demo, Zeek strict validation + CEF export, preflight/worker/SIEM/health, soak continuity/invariants, health bearer auth + local TLS, and Streamlit AppTest (64/64 events, 10 alerts, 0 exceptions)
+- [x] Documentation updated: README, OPERATIONS, SECURITY_REVIEW, runtime config example, TAD/ARCHITECTURE/DEMO_SCRIPT notes, and new `docs/REAL_WORLD_READINESS.md`
+- [ ] Remote push / PR #1 merge / GitHub issue closeout for this increment (blocked: no GitHub authentication; requires `gh auth login`)

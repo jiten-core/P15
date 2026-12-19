@@ -178,13 +178,18 @@ P15/
       netflow.py       # passive NetFlow v5/v9 adapter
       ipfix.py         # passive IPFIX adapter
       sflow.py         # passive sFlow v5 header-metadata adapter
+      zeek.py          # passive Zeek TSV/JSON conn/dns/ssl adapter
     collector.py       # read-only local spool collector
     queue.py           # durable local queue / broker interface
     checkpoint.py      # atomic pipeline checkpointing
     config.py          # runtime configuration
+    exporters.py       # local CEF/ECS/CSV/JSONL alert export
     retention.py       # alert retention/rotation
     signing.py         # detached HMAC-SHA256 artifact manifests
     health.py          # read-only health/metrics snapshots
+    service.py         # preflight, single-instance lock, logging, service renderers
+    soak.py            # deterministic synthetic soak/continuity harness
+    validation.py      # real-data validation/coverage/label reports
     worker.py          # config-driven local worker runtime
     baselines.py       # online link/service baselines
     sketches.py        # bounded cardinality/frequency sketches
@@ -209,6 +214,11 @@ P15/
     stress_benchmark.py
     collect.py
     run_worker.py
+    preflight.py
+    render_service.py
+    export_alerts.py
+    validate_data.py
+    soak_test.py
     example_operations.py
     retention.py
     sign_artifact.py
@@ -220,6 +230,7 @@ P15/
     DEMO_SCRIPT.md
     OPERATIONS.md
     SECURITY_REVIEW.md
+    REAL_WORLD_READINESS.md
     runtime_config.example.json
 ```
 
@@ -248,9 +259,9 @@ For prototype: run in an isolated local monitoring environment with fixture repl
 The full roadmap tracked in `TODO.md` has been implemented locally; these notes record how the design intent was realized and what remains out of scope.
 
 ### 14.1 Adapters and collector
-- Implemented passive local-file adapters for JSONL, classic PCAP (TCP/UDP, IPv4/IPv6, DNS question + TLS ClientHello metadata), NetFlow v5, NetFlow v9 (template/options/data flowsets with templates retained across packets, IPv4/IPv6, variable fields, export/uptime timestamps), IPFIX (RFC 7011 templates/options/data sets, enterprise IEs, IPv4/IPv6, variable-length fields), and sFlow v5 (flow/expanded-flow samples; raw packet headers reduced by the non-decrypting header parser and payload bytes discarded; explicit `base_epoch` supplies timestamps).
-- Adapter factory/CLI auto-detection uses extension plus local file magic; `--input-format auto|jsonl|pcap|netflow|ipfix|sflow` provides explicit override.
-- `diodeguard/collector.py` provides a read-only spool directory collector: JSONL byte-offset tailing that waits on partial trailing lines, binary adapter processing tracked by size/SHA-256, atomic JSON checkpoints, and malformed-file accounting. Input files are never modified or deleted and no sockets are used. Unsupported/unresolved records (for example v9/IPFIX data before templates) are skipped safely; vendor-specific options outside decoded IEs are not interpreted.
+- Implemented passive local-file adapters for JSONL, classic PCAP (TCP/UDP, IPv4/IPv6, DNS question + TLS ClientHello metadata), NetFlow v5, NetFlow v9 (template/options/data flowsets with templates retained across packets, IPv4/IPv6, variable fields, export/uptime timestamps), IPFIX (RFC 7011 templates/options/data sets, enterprise IEs, IPv4/IPv6, variable-length fields), sFlow v5 (flow/expanded-flow samples; raw packet headers reduced by the non-decrypting header parser and payload bytes discarded; explicit `base_epoch` supplies timestamps), and Zeek TSV/JSON (`conn`/`dns`/`ssl` metadata; unsupported log types counted/skipped).
+- Adapter factory/CLI auto-detection uses extension plus local file magic/text sniffing; `--input-format auto|jsonl|pcap|netflow|ipfix|sflow|zeek` provides explicit override.
+- `diodeguard/collector.py` provides a read-only spool directory collector: JSONL and Zeek text byte-offset tailing that waits on partial trailing lines, Zeek header state persisted in checkpoints, binary adapter processing tracked by size/SHA-256, atomic JSON checkpoints, and malformed-file accounting. Input files are never modified or deleted and no sockets are used. Unsupported/unresolved records (for example v9/IPFIX data before templates or non-conn/dns/ssl Zeek logs) are skipped safely; vendor-specific options outside decoded IEs are not interpreted.
 
 ### 14.2 Streaming scale, sketches, and stress behavior
 - Rolling feature snapshots use single-pass aggregation over bounded histories, pruned per-pair gap/byte/packet state, indexed destination windows, and bounded sketches.
@@ -268,7 +279,15 @@ The full roadmap tracked in `TODO.md` has been implemented locally; these notes 
 - Central `RuntimeConfig` JSON + `DIODEGUARD_*` overrides with validation; atomic full-pipeline checkpoints (features, dedup, metrics, buffer, baseline, last event, stream offset/state) and CLI save/resume with append; durable local JSONL queue (`Broker` ABC, bounded items/bytes, atomic state sidecar, crash recovery) and in-memory broker; alert retention by age/count/bytes with numbered backups; detached HMAC-SHA256 artifact manifests with verification; read-only health/metrics snapshots; config-driven `WorkerRuntime` combining spool/queue/alerts/retention/checkpoint/health; loopback-only read-only health HTTP server outside the core.
 - Sample configuration is in `docs/runtime_config.example.json`; commands and operational guidance are in `docs/OPERATIONS.md`; boundary analysis is in `docs/SECURITY_REVIEW.md`.
 
-### 14.5 Verification and safety
-- Latest local regression: `114 passed` across 18 test modules, covering adapters (including synthetic v9/IPFIX/sFlow binaries and CLI auto-detection), collector spooling/checkpointing, sketches, synthetic/stress, baselines, ML bundle/optional-dependency paths/exported-tree scoring, configuration, checkpoints, queue recovery, retention, signing, health snapshot/endpoint, worker cycles/ops demo, CLI resume, dashboard replay, and safety checks.
+### 14.5 Real-world readiness increment (local)
+- **Zeek ingestion:** `diodeguard/adapters/zeek.py` parses Zeek TSV/JSON `conn`/`dns`/`ssl` metadata; factory/CLI/collector accept `zeek` and `.log`/`.zeek` text auto-detects; collector persists `zeek_state` header/offset state and counts skipped unsupported log types.
+- **Real-data validation:** `diodeguard/validation.py` / `scripts/validate_data.py` produce read-only coverage, missingness, timestamp, distribution, bounded-state, alerts-by-class, and optional label metrics with explicit `production_accuracy_claim: false`; `--strict` fails on invalid/parse/processing/file errors.
+- **Local SIEM export:** `diodeguard/exporters.py` / `scripts/export_alerts.py` render CEF, ECS-style JSON, CSV, or JSONL local files with append/overwrite; worker `siem_export_*` config adds per-cycle local export; no network transport.
+- **Service operations:** `diodeguard/service.py` / `scripts/preflight.py` / `scripts/render_service.py` provide read-only preflight, rotating logs, cross-process single-instance lock, disk-free guard, per-cycle worker error containment/degraded reasons, graceful SIGTERM/SIGINT/SIGBREAK shutdown, and generated systemd/Windows service files (never auto-installed or elevated). Health server adds optional static bearer auth and user-supplied TLS (>= 1.2) while remaining loopback-only read-only.
+- **Soak harness:** `diodeguard/soak.py` / `scripts/soak_test.py` exercise deterministic synthetic traffic with latency/memory/bounded-state metrics, alert invariants, and checkpoint restore continuity against an uninterrupted baseline.
+- **Readiness evidence:** `docs/REAL_WORLD_READINESS.md` records the increment, local smoke/test evidence, disclosures, and remaining gaps.
+
+### 14.6 Verification and safety
+- Latest local regression: `139 passed` across 21 test modules, covering adapters (including synthetic v9/IPFIX/sFlow binaries, Zeek TSV/JSON parsing/tailing, and CLI auto-detection), collector spooling/checkpointing, sketches, synthetic/stress, baselines, ML bundle/optional-dependency paths/exported-tree scoring, configuration, checkpoints, queue recovery, retention, signing, health snapshot/endpoint with optional auth/TLS, worker cycles/error containment/disk guard/locking/logging/ops demo, real-data validation, SIEM exporters, service rendering, soak continuity/invariants, CLI resume, dashboard replay, and safety checks.
 - `tests/test_safety.py` enforces passive/read-only safety flags, absence of forbidden network/crypto/control imports and terms in core modules, core detection independence from copilot/LLM clients, stdlib-only core with lazy optional `sklearn`/`lightgbm`/`numpy` imports allowed only in `models/train.py`, no `sklearn`/`lightgbm` imports in `models/inference.py`, and no `urllib`/`urlopen` outside `copilot.py`. Core detection modules do not use sockets; the health server script binds loopback only.
 - Remote GitHub actions (push, PR #1 merge/closeout) remain pending until GitHub authentication is available in an authenticated session; local work is committed in git.

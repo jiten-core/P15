@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from .base import InputAdapter, AdapterError
@@ -8,6 +9,7 @@ from .jsonl import JSONLAdapter
 from .netflow import NetFlowAdapter, NetFlowVersionError
 from .pcap import PCAPAdapter
 from .sflow import SFlowAdapter
+from .zeek import KNOWN_LOG_TYPES, ZEEK_TEXT_SUFFIXES, ZeekAdapter
 
 DEFAULT_SOURCE_IDS = {
     "jsonl": "jsonl-replay",
@@ -15,6 +17,7 @@ DEFAULT_SOURCE_IDS = {
     "netflow": "netflow-replay",
     "ipfix": "ipfix-replay",
     "sflow": "sflow-replay",
+    "zeek": "zeek-replay",
 }
 
 PCAP_SUFFIXES = (".pcap", ".cap")
@@ -53,6 +56,36 @@ def _sniff_binary_format(path: Path) -> str | None:
     return None
 
 
+def _sniff_text_format(path: Path) -> str | None:
+    """Detect Zeek TSV/JSON logs from a small local text prefix."""
+    if not path.is_file():
+        return None
+    try:
+        with path.open("rb") as handle:
+            prefix = handle.read(8192)
+    except OSError:
+        return None
+    text = prefix.decode("utf-8", errors="replace").lstrip("\ufeff")
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("#separator") or stripped.startswith("#fields"):
+            return "zeek"
+        if stripped.startswith("{"):
+            try:
+                record = json.loads(stripped)
+            except json.JSONDecodeError:
+                return None
+            if isinstance(record, dict):
+                declared = str(record.get("_path") or "").lower()
+                if declared in KNOWN_LOG_TYPES:
+                    return "zeek"
+            return None
+        return None
+    return None
+
+
 def detect_adapter_format(path: str | Path) -> str:
     candidate = Path(path)
     suffix = candidate.suffix.lower()
@@ -68,9 +101,17 @@ def detect_adapter_format(path: str | Path) -> str:
         if sniffed in ("ipfix", "netflow", "pcap", "sflow"):
             return sniffed
         return "netflow"
+    if suffix in ZEEK_TEXT_SUFFIXES:
+        sniffed = _sniff_binary_format(candidate)
+        if sniffed is not None:
+            return sniffed
+        return "zeek"
     sniffed = _sniff_binary_format(candidate)
     if sniffed is not None:
         return sniffed
+    text_format = _sniff_text_format(candidate)
+    if text_format is not None:
+        return text_format
     return "jsonl"
 
 
@@ -98,9 +139,11 @@ def create_adapter(
         return SFlowAdapter(
             path, source_id=resolved_source_id, base_epoch=base_epoch
         )
+    if normalized == "zeek":
+        return ZeekAdapter(path, source_id=resolved_source_id)
     raise ValueError(
         f"unsupported adapter format {format!r}; "
-        "choose auto, jsonl, pcap, netflow, ipfix, or sflow"
+        "choose auto, jsonl, pcap, netflow, ipfix, sflow, or zeek"
     )
 
 
@@ -113,6 +156,7 @@ __all__ = [
     "NetFlowVersionError",
     "IPFIXAdapter",
     "SFlowAdapter",
+    "ZeekAdapter",
     "create_adapter",
     "detect_adapter_format",
 ]

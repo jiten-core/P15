@@ -1,7 +1,7 @@
 # DiodeGuard
 **AI-Based Detection of Cyber Threats in Unidirectional IP Traffic**
 
-DiodeGuard is a read-only, passive network-threat detection prototype for one-way monitoring enclaves. It consumes replayed flow/DNS/TLS metadata, computes incremental features with bounded streaming state, scores suspicious activity, and emits evidence-backed JSONL alerts. The implementation in this repository follows `docs/PRD.md` and `docs/TAD.md` (v0.1), including the post-MVP roadmap in `TODO.md` (adapters, sketches, baselines, ML bundle, collector, checkpoints, queue, retention, signing, health, worker, and ops/security docs).
+DiodeGuard is a read-only, passive network-threat detection prototype for one-way monitoring enclaves. It consumes replayed flow/DNS/TLS metadata, computes incremental features with bounded streaming state, scores suspicious activity, and emits evidence-backed JSONL alerts. The implementation in this repository follows `docs/PRD.md` and `docs/TAD.md` (v0.1), including the post-MVP roadmap in `TODO.md` (adapters, sketches, baselines, ML bundle, collector, checkpoints, queue, retention, signing, health, worker, and ops/security docs) and the local real-world readiness increment (Zeek ingestion, real-data validation, local SIEM export, service packaging/locking/logging, soak checks, and optional health endpoint auth/TLS). See `docs/REAL_WORLD_READINESS.md`.
 
 ## Architecture contract
 - **Read-only ingest:** no probes, handshakes, production callbacks, inline enforcement, or mitigation commands. Every adapter, collector, and worker reads local files only.
@@ -38,7 +38,8 @@ The synthetic demo fixture is simulated traffic, not live production traffic. He
 - `NetFlowAdapter` — passive NetFlow v5 and v9 parser. v9 decodes template/options/data flowsets, IPv4/IPv6 fields, variable-length fields, export/uptime timestamps, skips unresolved data templates safely, and retains templates across packets in the supplied file.
 - `IPFIXAdapter` — passive IPFIX (NetFlow v10) template/options/data-set parser with RFC 7011 enterprise IEs, IPv4/IPv6 fields, variable-length records, and export/observation timestamps.
 - `SFlowAdapter` — passive sFlow v5 datagram/flow-sample parser (flow samples and expanded flow samples) that reduces raw packet headers through the same non-decrypting header parser and discards payload bytes. sFlow has no wall-clock timestamp; pass `--sflow-base-epoch` (or `base_epoch`) for deterministic timestamp assignment.
-- `create_adapter()` / `--input-format auto` selects `jsonl`, `pcap`, `netflow`, `ipfix`, or `sflow` by extension and local file magic. Explicit `--input-format` overrides detection. All adapters implement the read-only `InputAdapter` contract; `run_adapter()` consumes events as a pull iterator (natural backpressure).
+- `ZeekAdapter` — passive reader for Zeek TSV (`#separator`/`#fields`, unset `-`, empty `(empty)`) or JSON (`_path`) logs covering `conn`, `dns`, and `ssl` metadata; unsupported/unknown Zeek log types are counted and skipped. `.log`/`.zeek` files auto-detect as Zeek text; collector tailing persists Zeek header state for resumable byte-offset reads.
+- `create_adapter()` / `--input-format auto` selects `jsonl`, `pcap`, `netflow`, `ipfix`, `sflow`, or `zeek` by extension and local file magic. Explicit `--input-format` overrides detection. All adapters implement the read-only `InputAdapter` contract; `run_adapter()` consumes events as a pull iterator (natural backpressure).
 
 ### Normalization and schema (`diodeguard/schema.py`)
 - `NormalizedEvent` dataclass with validation; missing source fields stay `None` (never silently coerced to zero) and are reported in `missing_fields`.
@@ -73,8 +74,8 @@ The synthetic demo fixture is simulated traffic, not live production traffic. He
 - `BoundedEventBuffer` provides bounded FIFO queueing with explicit drop accounting; `StreamPipeline.enqueue()` / `drain_buffer()` expose overload/degraded state. Synchronous replay is pull-based, so upstream replay naturally pauses.
 
 ### Read-only collector (`diodeguard/collector.py`, `scripts/collect.py`)
-- `SpoolCollector` watches a local spool directory for dropped capture/export files (`*.jsonl`, `*.ndjson`, `*.pcap`, `*.cap`, `*.nf`, `*.netflow`, `*.nfv5`, `*.nfv9`, `*.nfv10`, `*.ipfix`, `*.sflow`, `*.sf`), skips temp/partial names and hidden files, and never modifies/deletes input files.
-- JSONL files are tailed by byte offset; an incomplete trailing line waits for the writer and is not consumed early. Binary files are parsed via the passive adapter factory and tracked by size + SHA-256 so unchanged completed files are skipped; changed files are re-ingested.
+- `SpoolCollector` watches a local spool directory for dropped capture/export files (`*.jsonl`, `*.ndjson`, `*.log`, `*.zeek`, `*.pcap`, `*.cap`, `*.nf`, `*.netflow`, `*.nfv5`, `*.nfv9`, `*.nfv10`, `*.ipfix`, `*.sflow`, `*.sf`), skips temp/partial names and hidden files, and never modifies/deletes input files.
+- JSONL and Zeek text files are tailed by byte offset; an incomplete trailing line waits for the writer and is not consumed early. Zeek TSV header/state is stored in the checkpoint so tailing can resume mid-file. Binary files are parsed via the passive adapter factory and tracked by size + SHA-256 so unchanged completed files are skipped; changed files are re-ingested.
 - Durable state is written atomically to a JSON checkpoint (default `.diodeguard-collector-checkpoint.json` inside the spool directory). Malformed files/records are counted and reported without crashing the collector.
 - `scripts/collect.py --spool-dir DIR --once` processes visible files; omit `--once` to poll locally (optionally `--max-cycles N`, `--poll-seconds`). No outbound sockets are opened.
 
@@ -121,14 +122,19 @@ python scripts/train_models.py --dataset labeled_features.jsonl --output-dir mod
 ```
 
 ### Production and operations increment
-- **Configuration (`diodeguard/config.py`):** `RuntimeConfig` JSON file plus `DIODEGUARD_*` environment overrides with type coercion and validation (state caps, sketch settings, queue limits, retention, poll interval, paths). Sample: `docs/runtime_config.example.json`.
+- **Configuration (`diodeguard/config.py`):** `RuntimeConfig` JSON file plus `DIODEGUARD_*` environment overrides with type coercion and validation (state caps, sketch settings, queue limits, retention, poll interval, paths, logging/rotation, lock path, disk-free floor, and SIEM export settings). Sample: `docs/runtime_config.example.json`.
 - **Checkpoints (`diodeguard/checkpoint.py`):** atomic pipeline checkpoint save/restore covering feature state, deduplicator, metrics, bounded buffer, baseline, last event/features, stream offset, and arbitrary stream state. CLI supports `--checkpoint-out` / `--checkpoint-in` (resuming appends to the alert file); `--config` and `--checkpoint-in` cannot be combined because the checkpoint carries its own config.
 - **Durable local queue (`diodeguard/queue.py`):** `Broker` ABC with `InMemoryBroker` (bounded FIFO) and `DurableLocalQueue` (append-only local JSONL file with atomic `.state.json` sidecar offsets/counters). Enforces `max_items` and `max_bytes` with drop accounting; tracks malformed records; recovers complete records appended externally and truncates an incomplete trailing record before publishing; supports `fsync`. `drain_broker_into_pipeline()` feeds batches through the pipeline.
 - **Retention/rotation (`diodeguard/retention.py`, `scripts/retention.py`):** bounded alert JSONL file by max age, max alert count, and max serialized bytes; keeps retained lines verbatim, drops malformed lines with counts, rotates numbered backups up to `max_backups`, and rewrites atomically.
 - **Artifact signing (`diodeguard/signing.py`, `scripts/sign_artifact.py`):** detached HMAC-SHA256 manifest (`.sig.json`) containing artifact name, size, SHA-256, algorithm, timestamp, key fingerprint, and HMAC over the canonical manifest fields. Complements (does not replace) SHA-256 content checks; key provided via `--key`, `--key-file`, or `DIODEGUARD_SIGNING_KEY`. `verify` exits non-zero on mismatch. Keys are shared-secret; manifest creator identity is not authenticated.
-- **Health/metrics (`diodeguard/health.py`, `scripts/health_server.py`):** read-only health snapshot combining pipeline/collector/queue state into `status`, `degraded`, `degraded_reasons`, uptime, and metrics. Health state can be written atomically by workers. `scripts/health_server.py` (outside the core path) binds **loopback hosts only** and serves read-only `GET`/`HEAD` `/health` and `/metrics`; other methods return `405` (bounded request-body drain), unknown paths `404`, loader failures `503`.
-- **Worker runtime (`diodeguard/worker.py`, `scripts/run_worker.py`):** config-driven `WorkerRuntime` combining optional spool collection, durable queue draining, alert writing, retention, pipeline checkpointing, and health-state writing per cycle. Supports `--cycles N` or `--forever` (sleeps when idle), with CLI path overrides.
+- **Health/metrics (`diodeguard/health.py`, `scripts/health_server.py`):** read-only health snapshot combining pipeline/collector/queue state into `status`, `degraded`, `degraded_reasons`, uptime, and metrics. Health state can be written atomically by workers. `scripts/health_server.py` (outside the core path) binds **loopback hosts only** and serves read-only `GET`/`HEAD` `/health` and `/metrics`; other methods return `405` (bounded request-body drain), unknown paths `404`, loader failures `503`. Optional shared-secret bearer auth (`--token`, `--token-file`, `DIODEGUARD_HEALTH_TOKEN`, constant-time comparison) returns `401` with `WWW-Authenticate: Bearer`; optional user-supplied TLS cert/key (`--tls-cert`, `--tls-key`, TLS >= 1.2) keeps the endpoint loopback-only while encrypting local traffic.
+- **Worker runtime (`diodeguard/worker.py`, `scripts/run_worker.py`):** config-driven `WorkerRuntime` combining optional spool collection (including Zeek logs), durable queue draining, alert writing, local SIEM export, retention, pipeline checkpointing, and health-state writing per cycle. Each stage is error-contained per cycle; health reports degraded reasons instead of crashing. Supports `--cycles N` or `--forever`, logging to rotating file or stderr, single-instance OS lock (`lock_path`), low-disk guard (`min_free_bytes`), and SIGTERM/SIGINT/SIGBREAK graceful shutdown. Run preflight separately with `scripts/preflight.py`.
+- **Service packaging (`diodeguard/service.py`, `scripts/preflight.py`, `scripts/render_service.py`):** local path/permission/free-space preflight without mutation; generated hardened systemd unit or PowerShell `New-Service` script. Rendering never installs, elevates, or starts anything; `installed`/`elevated` are reported as `false`.
+- **Real-data validation (`diodeguard/validation.py`, `scripts/validate_data.py`):** read-only coverage report over local files/directories: per-file format/size/hash (optional), parse/valid/invalid/error counts, missing-field rates, timestamp order/gap stats, event type/protocol/top IP/port distributions, alerts by class, bounded-state check, skipped Zeek log types, and optional label-based precision/recall/F1/FPR. Reports explicitly set `production_accuracy_claim: false`; `--strict` fails on invalid events/parse/processing/file errors.
+- **Local SIEM export (`diodeguard/exporters.py`, `scripts/export_alerts.py`):** local files only in CEF, ECS-style JSON, CSV, or normalized JSONL, with overwrite or append (`--append`). The worker can append per-cycle alerts via `siem_export_path`/`siem_export_format`/`siem_export_append`. No network exporters or sockets.
+- **Soak/continuity harness (`diodeguard/soak.py`, `scripts/soak_test.py`):** deterministic synthetic long-run exercise measuring latency percentiles, tracemalloc memory, bounded-state enforcement, metadata-only/no-payload alert invariants, and checkpoint save/restore continuity against an uninterrupted baseline.
 - **Self-contained operations demo (`scripts/example_operations.py`):** runs synthetic spool → byte-offset tail continuation → worker cycles 1–3 → checkpoint/health/retention → HMAC signing/verification. Latest local run: 256 events cycle 1 (12 alerts), 384 total cycle 2 (12 alerts), 0 new cycle 3, all signatures verified.
+- **Readiness evidence:** local smoke/regression results and remaining gaps are recorded in `docs/REAL_WORLD_READINESS.md`.
 
 ## Input event example
 ```json
@@ -192,24 +198,37 @@ Rule-based MVP alerts never claim calibrated confidence. Detector/model version 
 
 ## Configuration, worker, and operations quick reference
 
-Full deployment/operations details, security guidance, and sample commands are in [`docs/OPERATIONS.md`](docs/OPERATIONS.md) and [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md).
+Full deployment/operations details, security guidance, readiness evidence, and sample commands are in [`docs/OPERATIONS.md`](docs/OPERATIONS.md), [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md), and [`docs/REAL_WORLD_READINESS.md`](docs/REAL_WORLD_READINESS.md).
 
 ```bash
+# Zeek ingestion via CLI (auto-detects .log/.zeek text or pass --input-format zeek)
+python -m diodeguard.cli --input var/spool/dns.log --input-format zeek --output var/alerts.jsonl
+# Real-data validation report (strict exits non-zero on parse/invalid/processing/file errors)
+python scripts/validate_data.py --input var/spool --output var/reports/validation.json --strict
+# Local SIEM export (CEF, ECS, CSV, or JSONL files; no network)
+python scripts/export_alerts.py --input var/alerts.jsonl --output var/siem/alerts.cef --format cef --append
 # Collector: process local spool files once with durable checkpoint
 python scripts/collect.py --spool-dir spool --checkpoint spool/collector.json --output alerts.jsonl --once
-# Worker: spool or durable queue + checkpoint + health state + retention
+# Preflight local paths/permissions/disk without mutating state
+python scripts/preflight.py --config docs/runtime_config.example.json
+# Worker: spool or durable queue + checkpoint + health state + retention + local SIEM export
 python scripts/run_worker.py --config docs/runtime_config.example.json --cycles 3
+# Render (never install) a service definition for review
+python scripts/render_service.py --config docs/runtime_config.example.json --output var/service/diodeguard.service --kind systemd
 # Retention: bounded rotation of alert JSONL
 python scripts/retention.py --alerts alerts.jsonl --max-alerts 1000 --max-file-bytes 5000000 --max-backups 3
 # Signing: generate key, sign artifacts, verify (use --key-file or DIODEGUARD_SIGNING_KEY)
 python scripts/sign_artifact.py keygen --output signing.key
 python scripts/sign_artifact.py sign --path alerts.jsonl --key-file signing.key
 python scripts/sign_artifact.py verify --path alerts.jsonl --key-file signing.key
-# Health endpoint (loopback only, read-only GET/HEAD)
-python scripts/health_server.py --state var/health.json --port 8787
+# Health endpoint (loopback only, read-only GET/HEAD; optional bearer auth and user-supplied TLS)
+python scripts/health_server.py --state var/health.json --port 8787 --token-file var/keys/health.token
+python scripts/health_server.py --state var/health.json --port 8787 --tls-cert var/tls/health.crt --tls-key var/tls/health.key
 # Checkpoint resume via CLI (appends to output alert file)
 python -m diodeguard.cli --input data/demo_flows.jsonl --output alerts.jsonl --checkpoint-out state.json
 python -m diodeguard.cli --input data/demo_flows.jsonl --output alerts.jsonl --checkpoint-in state.json
+# Deterministic synthetic soak/restore/invariant check
+python scripts/soak_test.py --events 2000 --output var/reports/soak.json
 # End-to-end local synthetic operations demo
 python scripts/example_operations.py --output-dir ops_demo
 ```
@@ -256,7 +275,7 @@ Stress overloading (`scripts/stress_benchmark.py --events 20000 --buffer-capacit
 
 ## Tests
 
-The pytest suite currently contains **114 tests** (latest local run: `114 passed`). Coverage includes schema/normalization, missing fields, feature windows, TTL/state caps, sketches and exact-vs-estimate flags, timestamp ordering/late policy, detector positives and benign counterexamples, alert schema validation, event-by-event streaming, malformed-input handling, deduplication, bounded buffer/overload state, replay regression with six-class coverage and deterministic evidence, JSONL/PCAP/NetFlow v5/v9/IPFIX/sFlow adapters, collector spooling/checkpointing, benchmark, synthetic generators/stress, baselines, models/calibration/evaluation, per-class ML bundle, copilot guardrails, dashboard logic, configuration/checkpoints/queue/retention/signing/health/worker/CLI resume, and expanded safety review checks.
+The pytest suite currently contains **139 tests** across 21 test modules (latest local run: `139 passed`). Coverage includes schema/normalization, missing fields, feature windows, TTL/state caps, sketches and exact-vs-estimate flags, timestamp ordering/late policy, detector positives and benign counterexamples, alert schema validation, event-by-event streaming, malformed-input handling, deduplication, bounded buffer/overload state, replay regression with six-class coverage and deterministic evidence, JSONL/PCAP/NetFlow v5/v9/IPFIX/sFlow/Zeek adapters, Zeek spool tailing, collector spooling/checkpointing, real-data validation and label metrics, benchmark, synthetic generators/stress, baselines, models/calibration/evaluation, per-class ML bundle, copilot guardrails, dashboard logic, configuration/checkpoints/queue/retention/signing/health/worker/CLI resume, local SIEM exporters, preflight/service rendering, single-instance lock, logging, worker disk guard/error containment, soak invariants/checkpoint continuity, health bearer auth/TLS, and expanded safety review checks.
 
 ```bash
 python -m pytest -q
@@ -282,10 +301,14 @@ P15/
     checkpoint.py      # atomic pipeline checkpoint save/restore
     config.py          # RuntimeConfig JSON + DIODEGUARD_* env overrides
     collector.py       # read-only local spool collector with durable checkpoint
+    exporters.py       # local CEF/ECS/CSV/JSONL alert exporters (no network)
     queue.py           # Broker ABC, InMemoryBroker, DurableLocalQueue
     retention.py       # bounded alert rotation (age/count/bytes)
     signing.py         # detached HMAC-SHA256 artifact manifests
     health.py          # read-only health/metrics snapshots
+    service.py         # preflight, single-instance lock, logging, service renderers
+    soak.py            # deterministic synthetic soak/continuity/invariant harness
+    validation.py      # real-data coverage/missingness/timestamp/label reports
     worker.py          # config-driven spool/queue worker runtime
     synthetic.py       # deterministic synthetic traffic/feature datasets
     stress.py          # overload + bounded-state stress benchmark
@@ -299,6 +322,7 @@ P15/
       netflow.py       # v5 + v9 templates/options/data
       ipfix.py         # RFC 7011 templates/options/data + enterprise IEs
       sflow.py         # sFlow v5 flow samples (header metadata only)
+      zeek.py          # Zeek TSV/JSON conn/dns/ssl metadata logs
     models/
       train.py         # logistic + optional isolation_forest/lightgbm adapters
       inference.py     # pure-Python scoring (linear, exported forest/GBDT trees)
@@ -314,12 +338,17 @@ P15/
     stress_benchmark.py
     collect.py
     run_worker.py
+    preflight.py
+    render_service.py
     example_operations.py
+    export_alerts.py
+    validate_data.py
+    soak_test.py
     retention.py
     sign_artifact.py
     health_server.py
     train_models.py
-  tests/               # 114 tests across 18 test modules
+  tests/               # 139 tests across 21 test modules
   docs/
     PRD.md
     TAD.md
@@ -327,20 +356,23 @@ P15/
     DEMO_SCRIPT.md
     OPERATIONS.md
     SECURITY_REVIEW.md
+    REAL_WORLD_READINESS.md
     runtime_config.example.json
 ```
 
 ## Production path and deployment boundary
-The repository includes local production-increment primitives: runtime config with env overrides, checkpoint/resume, a durable bounded local queue, read-only spool collector, bounded alert retention, detached HMAC-signed artifact manifests, health/metrics snapshots with a loopback-only read-only endpoint, and a config-driven worker. A real deployment still needs site-specific sensor/export integration, validated per-class models trained on representative labeled traffic, key management, host hardening/least-privilege file permissions, storage capacity planning, and monitoring. Sensors/exporters feed metadata through a one-way transfer or data diode into an enclave-owned collector; dashboard, health endpoint, and optional copilot remain inside the enclave or an explicitly reviewed approved data path. No component may initiate traffic toward the monitored production network.
+The repository includes local production-increment primitives: runtime config with env overrides, checkpoint/resume, a durable bounded local queue, read-only spool collector, Zeek/passive adapters, real-data validation reporting, local SIEM export files, bounded alert retention, detached HMAC-signed artifact manifests, health/metrics snapshots with a loopback-only read-only endpoint (optional bearer auth and user-supplied TLS), preflight/service-definition rendering, a config-driven worker with single-instance locking and disk guard, and a synthetic soak/continuity harness. A real deployment still needs site-specific sensor/export integration, validated per-class models trained on representative labeled traffic, key/certificate management, host hardening/least-privilege file permissions, storage capacity planning, and monitoring. Sensors/exporters feed metadata through a one-way transfer or data diode into an enclave-owned collector; dashboard, health endpoint, and optional copilot remain inside the enclave or an explicitly reviewed approved data path. No component may initiate traffic toward the monitored production network.
 
 ## Known limitations
 - Metadata-only indicators are probabilistic and may miss threats that blend into normal behavior.
-- Heuristic scores are not calibrated probabilities; synthetic fixtures validate behavior, demo flow, and code paths, not field accuracy. Synthetic ML evaluation metrics (even those reporting 1.0 on generated fixtures) are not production accuracy.
-- PCAP adapter supports classic PCAP (not pcapng) and basic IPv4/IPv6 headers. NetFlow/IPFIX/sFlow adapters decode common template/IE/header metadata subsets, skip unresolved templates safely, and do not implement every vendor option template or full packet capture semantics; IPFIX/sFlow enterprise/vendor extensions beyond known IEs are ignored. sFlow timestamps rely on an explicit base epoch.
+- Heuristic scores are not calibrated probabilities; synthetic fixtures validate behavior, demo flow, and code paths, not field accuracy. Synthetic ML evaluation metrics (even those reporting 1.0 on generated fixtures), benchmark numbers, and soak results are not production accuracy or capacity claims. Validation report label metrics depend entirely on supplied labels and representative data.
+- PCAP adapter supports classic PCAP (not pcapng) and basic IPv4/IPv6 headers. NetFlow/IPFIX/sFlow adapters decode common template/IE/header metadata subsets, skip unresolved templates safely, and do not implement every vendor option template or full packet capture semantics; IPFIX/sFlow enterprise/vendor extensions beyond known IEs are ignored. sFlow timestamps rely on an explicit base epoch. Zeek ingestion covers `conn`/`dns`/`ssl` TSV and JSON logs; other log types are counted/skipped rather than normalized.
 - Optional scikit-learn/LightGBM training dependencies are not installed in the default test environment; the default ML/evaluation path is pure-Python logistic + bundle, and exported tree artifacts are scored without those libraries. Install the optional packages to train those model types.
-- Collector/queue/worker/health/signing are local-process and local-file components; the durable queue is not a distributed broker, the health server is loopback-only and unauthenticated, retention operates on a single active alert file plus numbered backups, and HMAC signing requires shared-secret key management and is not asymmetric identity attestation.
-- Benchmark results depend heavily on workload and machine: repeated-fixture synthetic replay reached ~5,025–5,698 events/sec locally while the high-diversity 20k synthetic corpus measured ~703 events/sec; neither is a production guarantee. All results should be re-measured on target hardware with representative traffic.
-- The expanded safety AST test scans core modules for forbidden network/crypto/control imports and enforces stdlib-only core with lazy optional ML imports in `models/train.py`; new core code must preserve this boundary. Operational scripts are outside the core boundary but currently use stdlib/local files only except the explicitly loopback-only health server.
+- Collector/queue/worker/health/signing are local-process and local-file components; the durable queue is not a distributed broker. The health server is loopback-only and read-only with optional static bearer token and user-supplied TLS cert/key, not full authentication/RBAC or certificate lifecycle management. Retention operates on a single active alert file plus numbered backups. HMAC signing requires shared-secret key management and is not asymmetric identity attestation. SIEM export writes local files only; delivery to any external SIEM is an enclave-controlled follow-up and is not implemented.
+- Service renderers only generate systemd unit/Windows service installer text; they never install, elevate, or start a service. Generated Windows installers require an administrator to run outside DiodeGuard; systemd hardening fields should be reviewed per host.
+- Benchmark/soak results depend heavily on workload and machine: repeated-fixture synthetic replay reached ~5,025–5,698 events/sec locally while the high-diversity 20k synthetic corpus measured ~703 events/sec; neither is a production guarantee. All results should be re-measured on target hardware with representative traffic.
+- The expanded safety AST test scans core modules for forbidden network/crypto/control imports and enforces stdlib-only core with lazy optional ML imports in `models/train.py`; new core code must preserve this boundary. Operational scripts are outside the core boundary but use stdlib/local files only except the explicitly loopback-only health server and optional opt-in copilot.
+- GitHub remote closeout (push, PR #1 merge, issue closeout) remains pending `gh auth login`; all work is committed locally only.
 
 ## Disclaimer
 Prototype for local evaluation. It does not send traffic to monitored systems, block traffic, modify production state, or decrypt payloads.

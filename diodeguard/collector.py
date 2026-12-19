@@ -10,14 +10,17 @@ import time
 from typing import Any, Iterator
 
 from .adapters import AdapterError, create_adapter
+from .adapters.zeek import ZeekLogParser, ZeekParseState
 
 CHECKPOINT_VERSION = 1
 DEFAULT_FILE_PATTERNS = (
-    "*.jsonl", "*.ndjson", "*.pcap", "*.cap",
+    "*.jsonl", "*.ndjson", "*.log", "*.zeek",
+    "*.pcap", "*.cap",
     "*.nf", "*.netflow", "*.nfv5", "*.nfv9", "*.nfv10",
     "*.ipfix", "*.sflow", "*.sf",
 )
 TEMP_SUFFIXES = (".tmp", ".part", ".swp", ".lock")
+ZEEK_SUFFIXES = (".log", ".zeek")
 
 
 def _utc_now() -> str:
@@ -195,6 +198,88 @@ class SpoolCollector:
             self._dirty = True
         self.save()
 
+    @staticmethod
+    def _looks_like_zeek_json(path: Path) -> bool:
+        try:
+            with path.open("rb") as handle:
+                prefix = handle.read(1024).decode("utf-8", errors="replace").lstrip()
+        except OSError:
+            return False
+        return prefix.startswith("{")
+
+    def _iter_zeek_file(self, path: Path, relative: str) -> Iterator[dict[str, Any]]:
+        entry = self._file_state(relative)
+        stat = path.stat()
+        previous_offset = int(entry.get("offset") or 0)
+        offset = previous_offset
+        if offset > stat.st_size or (
+            entry.get("completed") and offset >= stat.st_size
+        ):
+            # Truncated/rotated or same-size rewritten file: restart from byte 0.
+            offset = 0
+            entry.pop("zeek_state", None)
+        state_payload = entry.get("zeek_state")
+        if offset > 0 and not isinstance(state_payload, dict) and not self._looks_like_zeek_json(path):
+            # A TSV tail cannot be interpreted safely without its #fields header.
+            offset = 0
+            entry.pop("zeek_state", None)
+            self.last_error = f"{relative}: missing Zeek header state; restarted file"
+        if offset != previous_offset:
+            entry["sha256"] = None
+        entry["completed"] = False
+        parser = ZeekLogParser(
+            source_id=f"{self.source_prefix}:{relative}",
+            state=(
+                ZeekParseState.from_dict(state_payload)
+                if isinstance(state_payload, dict) else None
+            ),
+        )
+        with path.open("rb") as handle:
+            handle.seek(offset)
+            while True:
+                line_start = handle.tell()
+                raw_line = handle.readline()
+                if not raw_line:
+                    break
+                if not raw_line.endswith(b"\n"):
+                    # Partial trailing line; wait for the writer to finish it.
+                    handle.seek(line_start)
+                    break
+                offset = handle.tell()
+                text = raw_line.decode("utf-8", errors="replace")
+                if not text.strip():
+                    entry["offset"] = offset
+                    entry["zeek_state"] = parser.state_payload()
+                    self._dirty = True
+                    continue
+                try:
+                    events = parser.feed_line(text)
+                except Exception as exc:  # noqa: BLE001 - keep the spool moving
+                    parser.parse_errors += 1
+                    parser.last_error = str(exc)
+                    events = []
+                entry["offset"] = offset
+                entry["zeek_state"] = parser.state_payload()
+                entry["size"] = stat.st_size
+                entry["updated_at"] = _utc_now()
+                self._dirty = True
+                for event in events:
+                    self.events_yielded += 1
+                    yield event
+        self.parse_errors += max(0, int(parser.parse_errors))
+        if parser.last_error:
+            self.last_error = f"{relative}: {parser.last_error}"
+        if offset >= path.stat().st_size:
+            entry["completed"] = True
+            entry["size"] = path.stat().st_size
+            entry["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+            entry["mtime_ns"] = path.stat().st_mtime_ns
+            entry["offset"] = offset
+            entry["updated_at"] = _utc_now()
+            self.files_processed += 1
+            self._dirty = True
+        self.save()
+
     def _iter_binary_file(self, path: Path, relative: str) -> Iterator[dict[str, Any]]:
         entry = self._file_state(relative)
         if self._is_completed_unchanged(path, relative):
@@ -255,6 +340,8 @@ class SpoolCollector:
                         continue
                 if path.suffix.lower() in (".jsonl", ".ndjson"):
                     yield from self._iter_jsonl_file(path, relative)
+                elif path.suffix.lower() in ZEEK_SUFFIXES:
+                    yield from self._iter_zeek_file(path, relative)
                 else:
                     yield from self._iter_binary_file(path, relative)
         finally:
