@@ -92,7 +92,7 @@ Tracks implementation of `docs/TAD.md` (v0.1) one section at a time, including t
 - [x] `docs/SECURITY_REVIEW.md` documents the safety boundary, automated checks, and residual operational risks
 
 ## Hackathon MVP TODO
-- [x] Review PR #1 (PRD + TAD): `refs/pull/1/head` == local `main` `0af8cb7`; docs merged into local `main` (remote PR merge/push pending GitHub auth)
+- [x] Review PR #1 (PRD + TAD) and merge into `main` (PR #1 merged; commits `c225d9a`/`0af8cb7`)
 - [x] Install dependencies and run the current JSONL demo locally (`10` alerts across all 6 classes; 22 duplicates suppressed)
 - [x] Run `pytest -q`; fix runtime/test failures
 - [x] Verify dashboard starts and displays replay alerts (Streamlit health OK; AppTest replay 64/64 events, 10 alert rows, 0 exceptions)
@@ -144,7 +144,7 @@ Tracks implementation of `docs/TAD.md` (v0.1) one section at a time, including t
 - [x] Full test suite (latest `139 passed` across 21 modules, including real-world increment tests), CLI replay, feature export, benchmark, safety tests, and dashboard regression verification
 - [x] Update README / TAD implementation notes / demo script with all new capabilities and honest limitations
 - [x] Commit local roadmap work with a clear message
-- [ ] Remote push / PR #1 merge / GitHub issue closeout (blocked: no GitHub authentication available in this environment; run `gh auth login` and push/merge from a network-enabled authenticated session)
+- [x] Remote push / PR #1 merge / GitHub issue closeout (`origin/main` pushed through `34666ef`, PR #1 merged, issue #2 closed)
 
 ### F. Real-world readiness increment (local)
 - [x] Zeek TSV/JSON passive adapter for `conn`/`dns`/`ssl` logs, factory/CLI auto-detection, collector `.log`/`.zeek` tailing with persisted Zeek header state, skipped-log accounting
@@ -155,4 +155,4 @@ Tracks implementation of `docs/TAD.md` (v0.1) one section at a time, including t
 - [x] Loopback-only health endpoint optional bearer auth (`--token`, `--token-file`, `DIODEGUARD_HEALTH_TOKEN`) and optional user-supplied TLS (>= 1.2), preserving read-only `GET`/`HEAD`
 - [x] Local verification: `139 passed`; smoke checks passed for CLI demo, Zeek strict validation + CEF export, preflight/worker/SIEM/health, soak continuity/invariants, health bearer auth + local TLS, and Streamlit AppTest (64/64 events, 10 alerts, 0 exceptions)
 - [x] Documentation updated: README, OPERATIONS, SECURITY_REVIEW, runtime config example, TAD/ARCHITECTURE/DEMO_SCRIPT notes, and new `docs/REAL_WORLD_READINESS.md`
-- [ ] Remote push / PR #1 merge / GitHub issue closeout for this increment (blocked: no GitHub authentication; requires `gh auth login`)
+- [x] Remote push / PR #1 merge / GitHub issue closeout for this increment (`origin/main` pushed, PR #1 merged, issue #2 closed)

@@ -372,7 +372,7 @@ The repository includes local production-increment primitives: runtime config wi
 - Service renderers only generate systemd unit/Windows service installer text; they never install, elevate, or start a service. Generated Windows installers require an administrator to run outside DiodeGuard; systemd hardening fields should be reviewed per host.
 - Benchmark/soak results depend heavily on workload and machine: repeated-fixture synthetic replay reached ~5,025–5,698 events/sec locally while the high-diversity 20k synthetic corpus measured ~703 events/sec; neither is a production guarantee. All results should be re-measured on target hardware with representative traffic.
 - The expanded safety AST test scans core modules for forbidden network/crypto/control imports and enforces stdlib-only core with lazy optional ML imports in `models/train.py`; new core code must preserve this boundary. Operational scripts are outside the core boundary but use stdlib/local files only except the explicitly loopback-only health server and optional opt-in copilot.
-- GitHub remote closeout (push, PR #1 merge, issue closeout) remains pending `gh auth login`; all work is committed locally only.
+- GitHub closeout complete: changes pushed to `origin/main`, PR #1 merged, and issue #2 closed.
 
 ## Disclaimer
 Prototype for local evaluation. It does not send traffic to monitored systems, block traffic, modify production state, or decrypt payloads.

@@ -97,7 +97,7 @@ Each report includes: `report_version`, `generated_at`, disclosure text, `produc
 
 ## 8. Remaining gaps and external closeout
 
-- **GitHub remote closeout is blocked:** no `gh` authentication is available in this environment. Local commit exists; pushing to `origin/main`, merging PR #1, or closing GitHub issues requires `gh auth login` and a network-enabled authenticated session.
+- **GitHub remote closeout completed:** local work was pushed to `origin/main` (`34666ef` and follow-up docs update), PR #1 was merged, and issue #2 was updated and closed.
 - **Dashboard authentication/RBAC:** still absent; keep Streamlit local/restricted.
 - **Health auth/TLS lifecycle:** static bearer token and user-managed certificates only; no automated rotation, issuance, RBAC, or audit log.
 - **Distributed deployment:** single-host only; no distributed queue/broker, HA failover, or KMS/HSM integration.
