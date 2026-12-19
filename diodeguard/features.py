@@ -1,5 +1,5 @@
 from __future__ import annotations
-from collections import OrderedDict, defaultdict, deque
+from collections import Counter, OrderedDict, deque
 from math import log2
 from typing import Any
 
@@ -42,7 +42,7 @@ class RollingFeatures:
     def snapshot(self, event: dict[str, Any]) -> dict[str, Any]:
         recent = list(self.events)
         sources = [e.get("src_ip", "unknown") for e in recent]
-        counts = {s: sources.count(s) for s in set(sources)}
+        counts = Counter(sources)
         total = max(1, len(sources))
         source_entropy = -sum((n/total)*log2(n/total) for n in counts.values())
         src = event.get("src_ip", "unknown")
