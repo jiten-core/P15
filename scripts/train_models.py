@@ -54,6 +54,7 @@ def main() -> None:
     output_dir = bundle.save(args.output_dir)
     report = build_evaluation_report(bundle)
     report["dataset_source"] = dataset_source
+    report["production_accuracy_claim"] = False
     report_path = Path(args.report) if args.report else output_dir / "evaluation_report.json"
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")

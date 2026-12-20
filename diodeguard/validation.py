@@ -20,7 +20,7 @@ FIELD_NAMES = (
 )
 
 SUPPORTED_SUFFIXES = (
-    ".jsonl", ".ndjson", ".log", ".zeek", ".pcap", ".cap",
+    ".jsonl", ".ndjson", ".log", ".zeek", ".pcap", ".cap", ".pcapng",
     ".nf", ".netflow", ".nfv5", ".nfv9", ".nfv10", ".ipfix", ".sflow", ".sf",
 )
 

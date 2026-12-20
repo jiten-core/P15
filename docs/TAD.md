@@ -144,15 +144,16 @@ Only use fields actually present in the passive source. A feature cannot be infe
 
 ## 8. Alert lifecycle and dashboard
 Dashboard views:
-1. **Overview:** replay/live badge, source label, processed events/sec, current lag, alert counts by class/severity.
-2. **Timeline:** alerts over time with class and severity markers.
-3. **Alert feed:** timestamp, class, severity, confidence, source/destination summary when permitted, deduplication status.
-4. **Evidence detail:** exact feature values, window, threshold/model version, explanation, missing fields, and confidence semantics.
-5. **Traffic behavior:** rate trends, DNS query-length/entropy trend, scan fan-out, beacon interval plot, directional bytes.
-6. **Benchmark panel:** event count, throughput, latency percentiles, memory estimate, dropped/evicted counters.
-7. **Replay controls:** start/pause/reset/speed selection for local fixture; live mode clearly marked and disabled unless a passive adapter is configured.
+1. **Overview:** mode/source badges, processed events/sec, current lag, alert counts by class/severity, synthetic-vs-capture disclosure.
+2. **Timeline:** alerts over time with class/severity markers and confidence-scaled points.
+3. **Alert feed:** timestamp, class, severity, confidence, source/destination summary when permitted, deduplication status, plus filtered JSONL download.
+4. **Evidence detail:** exact feature values, window, threshold/model version, explanation, missing fields, confidence semantics, and optional advisory copilot.
+5. **Traffic & Captures:** Wireshark-style metadata explorer (no payload columns), rate trends, DNS query-length/entropy trend, scan fan-out, beacon interval plot, directional bytes.
+6. **AI / ML Lab:** explains the three AI layers and runs the clearly labeled synthetic ML simulation (train per-class bundle, score current replay snapshots, show synthetic validation metrics and per-event scores, never change heuristic alerts).
+7. **Benchmark & Safety panel:** local replay benchmark plus machine-readable safety-boundary contract.
+8. **Replay/source controls:** start/pause/reset/step/finish/speed for local fixtures; local capture auto-detection; Wireshark `.pcap`/`.pcapng`/`.cap` upload staged as a read-only local temp copy; passive adapter snapshot clearly labeled and disabled unless `DIODEGUARD_PASSIVE_ADAPTER` points to a local passive metadata file; alert JSONL review.
 
-Use a synthetic replay fixture for reliable demo timing. The dashboard should make clear that demo traffic is simulated, not a live production network.
+Use a synthetic replay fixture for reliable demo timing. The dashboard must make clear that demo traffic, uploaded capture metadata, and ML simulation results are not a live production network or production accuracy claim.
 
 ## 9. Optional analyst copilot
 - Input: a selected alert or small alert cluster represented as structured JSON evidence.
@@ -174,7 +175,7 @@ P15/
     cli.py             # replay CLI / JSONL output
     adapters/
       jsonl.py         # normalized JSONL source
-      pcap.py          # passive classic PCAP metadata adapter
+      pcap.py          # passive classic PCAP + pcapng metadata adapter
       netflow.py       # passive NetFlow v5/v9 adapter
       ipfix.py         # passive IPFIX adapter
       sflow.py         # passive sFlow v5 header-metadata adapter
@@ -200,8 +201,10 @@ P15/
       inference.py     # pure-Python model loading and scoring
       export.py        # model-ready feature export
       bundle.py        # per-class one-vs-rest model bundle
+      simulation.py    # synthetic ML simulation train/score/report
   dashboard/
     app.py
+    logic.py           # replay controller, upload staging, filters, chart series
   data/
     demo_flows.jsonl
   tests/
@@ -259,7 +262,7 @@ For prototype: run in an isolated local monitoring environment with fixture repl
 The full roadmap tracked in `TODO.md` has been implemented locally; these notes record how the design intent was realized and what remains out of scope.
 
 ### 14.1 Adapters and collector
-- Implemented passive local-file adapters for JSONL, classic PCAP (TCP/UDP, IPv4/IPv6, DNS question + TLS ClientHello metadata), NetFlow v5, NetFlow v9 (template/options/data flowsets with templates retained across packets, IPv4/IPv6, variable fields, export/uptime timestamps), IPFIX (RFC 7011 templates/options/data sets, enterprise IEs, IPv4/IPv6, variable-length fields), sFlow v5 (flow/expanded-flow samples; raw packet headers reduced by the non-decrypting header parser and payload bytes discarded; explicit `base_epoch` supplies timestamps), and Zeek TSV/JSON (`conn`/`dns`/`ssl` metadata; unsupported log types counted/skipped).
+- Implemented passive local-file adapters for JSONL, classic PCAP and pcapng (TCP/UDP, IPv4/IPv6, DNS question + TLS ClientHello metadata; pcapng Section/Interface/Enhanced/Simple/obsolete Packet blocks, endianness, `if_tsresol`/`if_tsoffset`), NetFlow v5, NetFlow v9 (template/options/data flowsets with templates retained across packets, IPv4/IPv6, variable fields, export/uptime timestamps), IPFIX (RFC 7011 templates/options/data sets, enterprise IEs, IPv4/IPv6, variable-length fields), sFlow v5 (flow/expanded-flow samples; raw packet headers reduced by the non-decrypting header parser and payload bytes discarded; explicit `base_epoch` supplies timestamps), and Zeek TSV/JSON (`conn`/`dns`/`ssl` metadata; unsupported log types counted/skipped).
 - Adapter factory/CLI auto-detection uses extension plus local file magic/text sniffing; `--input-format auto|jsonl|pcap|netflow|ipfix|sflow|zeek` provides explicit override.
 - `diodeguard/collector.py` provides a read-only spool directory collector: JSONL and Zeek text byte-offset tailing that waits on partial trailing lines, Zeek header state persisted in checkpoints, binary adapter processing tracked by size/SHA-256, atomic JSON checkpoints, and malformed-file accounting. Input files are never modified or deleted and no sockets are used. Unsupported/unresolved records (for example v9/IPFIX data before templates or non-conn/dns/ssl Zeek logs) are skipped safely; vendor-specific options outside decoded IEs are not interpreted.
 
@@ -272,6 +275,7 @@ The full roadmap tracked in `TODO.md` has been implemented locally; these notes 
 ### 14.3 ML increment and baselines
 - Optional Isolation Forest (scikit-learn) and LightGBM adapters train only when those packages are installed, export trees into the JSON artifact, and score in pure Python via `diodeguard/models/inference.py` (which never imports optional ML libraries). Missing dependencies raise clear `ImportError` messages naming the package.
 - `diodeguard/models/bundle.py` / `scripts/train_models.py` train one-vs-rest per-class bundles over the six threat classes with candidate selection, `bundle.json` manifest, per-class model artifacts, and `evaluation_report.json`. Synthetic fixture metrics are explicitly disclosed as non-production.
+- `diodeguard/models/simulation.py` / `scripts/simulate_ml.py` train a synthetic per-class bundle and score replayed feature snapshots for the dashboard ML Lab, returning per-record advisory scores, class trigger counts, feature coverage, thresholds, `production_accuracy_claim: false`, and synthetic disclosure text; heuristic alerts remain unchanged.
 - `diodeguard/baselines.py` learns bounded online Welford link `(src,dst)` and service `(dst,dst_port,protocol)` baselines with TTL/key eviction and JSON persistence; enabled baselines add service/link outbound-byte z-scores to exfiltration evidence.
 - `diodeguard/synthetic.py` provides deterministic seeded traffic streams and interleaved labeled feature datasets for six classes plus benign background.
 
@@ -288,6 +292,6 @@ The full roadmap tracked in `TODO.md` has been implemented locally; these notes 
 - **Readiness evidence:** `docs/REAL_WORLD_READINESS.md` records the increment, local smoke/test evidence, disclosures, and remaining gaps.
 
 ### 14.6 Verification and safety
-- Latest local regression: `139 passed` across 21 test modules, covering adapters (including synthetic v9/IPFIX/sFlow binaries, Zeek TSV/JSON parsing/tailing, and CLI auto-detection), collector spooling/checkpointing, sketches, synthetic/stress, baselines, ML bundle/optional-dependency paths/exported-tree scoring, configuration, checkpoints, queue recovery, retention, signing, health snapshot/endpoint with optional auth/TLS, worker cycles/error containment/disk guard/locking/logging/ops demo, real-data validation, SIEM exporters, service rendering, soak continuity/invariants, CLI resume, dashboard replay, and safety checks.
+- Latest local regression: `149 passed` across 22 test modules, covering adapters (including synthetic v9/IPFIX/sFlow binaries, pcapng endianness/options/Simple and obsolete blocks, Zeek TSV/JSON parsing/tailing, and CLI auto-detection), collector spooling/checkpointing, sketches, synthetic/stress, baselines, ML bundle/optional-dependency paths/exported-tree scoring, synthetic ML simulation/report CLI, configuration, checkpoints, queue recovery, retention, signing, health snapshot/endpoint with optional auth/TLS, worker cycles/error containment/disk guard/locking/logging/ops demo, real-data validation, SIEM exporters, service rendering, soak continuity/invariants, CLI resume, dashboard replay/auto-format upload staging/logic, and safety checks.
 - `tests/test_safety.py` enforces passive/read-only safety flags, absence of forbidden network/crypto/control imports and terms in core modules, core detection independence from copilot/LLM clients, stdlib-only core with lazy optional `sklearn`/`lightgbm`/`numpy` imports allowed only in `models/train.py`, no `sklearn`/`lightgbm` imports in `models/inference.py`, and no `urllib`/`urlopen` outside `copilot.py`. Core detection modules do not use sockets; the health server script binds loopback only.
 - Remote GitHub closeout completed: local work pushed to `origin/main`, PR #1 merged, and issue #2 closed.

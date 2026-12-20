@@ -147,7 +147,7 @@ def main() -> None:
     parser.add_argument("--output", required=True)
     parser.add_argument(
         "--input-format",
-        choices=("auto", "jsonl", "pcap", "netflow"),
+        choices=("auto", "jsonl", "pcap", "netflow", "ipfix", "sflow", "zeek"),
         default="auto",
     )
     parser.add_argument("--source-id", default=None)

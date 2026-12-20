@@ -22,18 +22,20 @@ This increment makes DiodeGuard easier to feed with real passive metadata, valid
 | Soak and continuity harness | `diodeguard/soak.py`, `scripts/soak_test.py` | Deterministic synthetic traffic over longer runs; measures latency percentiles, tracemalloc memory, bounded-state ceilings, alert invariants, and checkpoint save/restore continuity against an uninterrupted baseline (digest + metrics equality). |
 | Health endpoint hardening | `scripts/health_server.py` | Still loopback-only and read-only, now with optional bearer token (`--token`, `--token-file`, `DIODEGUARD_HEALTH_TOKEN`, constant-time comparison) and optional user-supplied TLS cert/key (TLS >= 1.2). |
 | Worker resilience | `diodeguard/worker.py` | Per-cycle error containment across collection/queue, alert writing, SIEM export, retention, checkpoint, and health write; degraded health reports explicit reasons; low-disk cycles skip processing without writing a checkpoint. |
+| Wireshark capture support | `diodeguard/adapters/pcap.py`, adapter factory/validation/collector, `dashboard/logic.py` | Passive `pcapng` support in addition to classic PCAP (big/little endian, Section/Interface/Enhanced/Simple/obsolete Packet blocks, `if_tsresol`/`if_tsoffset`, unknown-block skip) and dashboard upload staging as content-hashed local temp copies under a 100 MiB cap; metadata only, no payload decryption. |
+| Dashboard and synthetic ML simulation | `dashboard/app.py`, `diodeguard/models/simulation.py`, `scripts/simulate_ml.py` | Dark SOC-style console (Monitor, Alerts & Evidence, Traffic & Captures, AI / ML Lab, Benchmark & Safety) and a clearly labeled synthetic ML simulation that scores loaded replay snapshots and exports a JSON report without altering heuristic alerts. |
 
 ## 3. Local verification evidence
 
 These are local checks on the repository machine; synthetic results are not production capacity or accuracy claims.
 
-- **Test suite:** `python -m pytest -q` → **139 passed**.
+- **Test suite:** `python -m pytest -q` → **149 passed**.
 - **CLI/demo replay:** 64 events processed, 10 alerts across all six classes, 22 duplicates suppressed.
 - **Zeek smoke:** Zeek DNS TXT log accepted with `--input-format zeek` (auto-detected as `zeek`), one DNS tunneling alert with `metadata_only: True`, no `payload`; `validate_data.py --strict` returned `strict_ok: true`; CEF export started with `CEF:0|DiodeGuard|DiodeGuard|1.0|`.
 - **Worker/preflight/SIEM smoke:** preflight OK; worker cycle 1 processed 1 event, wrote 1 alert and 1 appended CEF export; cycle 2 wrote 0 new alerts with cumulative processed count still 1; health state written; single-instance lock, logs, and graceful stop verified in tests.
 - **Soak smoke:** 400 deterministic synthetic events with restore at 200 and bounded state (`max_events=128`, `max_keys=128`, `max_fanout=64`): `ok: true`, continuity true, alert invariants true, 24 alerts, p50 1.19 ms / p95 2.92 ms under tracemalloc, peak ~2.0 MB.
 - **Health smoke:** bearer token enforced (401 without token, 200 with token); optional TLS handshake verified with a locally generated self-signed cert.
-- **Dashboard regression:** Streamlit AppTest replay processed 64/64 events with 10 alerts and 0 exceptions.
+- **Dashboard regression:** Streamlit AppTest replay processed 64/64 events with 10 alerts and 0 exceptions. Additional checks cover pcapng replay with auto-format detection/event caps, upload staging validation/dedup, and the synthetic ML simulation report/CLI (`production_accuracy_claim: false`).
 
 ## 4. Real-data workflow (local only)
 
@@ -93,7 +95,7 @@ python scripts/health_server.py --state var/state/health.json --port 8787 \
 
 Each report includes: `report_version`, `generated_at`, disclosure text, `production_accuracy_claim: false`, per-file and total parse/valid/invalid/error counts, adapter parse errors, skipped Zeek log types, file errors, field presence and missing-field rates, event type/protocol/top IP/port distributions, timestamp first/last/out-of-order/gap stats, alerts by class, bounded-state status, optional label metrics (`binary`, `per_class`, `macro`), error samples, and `strict_ok`.
 
-`validate_data.py --input` accepts files or directories (supported suffixes include `.jsonl`, `.ndjson`, `.log`, `.zeek`, `.pcap`, `.cap`, `.nf`, `.netflow`, `.nfv5`, `.nfv9`, `.nfv10`, `.ipfix`, `.sflow`, `.sf`). `--include-hash` computes SHA-256 per input for provenance.
+`validate_data.py --input` accepts files or directories (supported suffixes include `.jsonl`, `.ndjson`, `.log`, `.zeek`, `.pcap`, `.cap`, `.pcapng`, `.nf`, `.netflow`, `.nfv5`, `.nfv9`, `.nfv10`, `.ipfix`, `.sflow`, `.sf`). `--include-hash` computes SHA-256 per input for provenance.
 
 ## 8. Remaining gaps and external closeout
 
@@ -101,5 +103,5 @@ Each report includes: `report_version`, `generated_at`, disclosure text, `produc
 - **Dashboard authentication/RBAC:** still absent; keep Streamlit local/restricted.
 - **Health auth/TLS lifecycle:** static bearer token and user-managed certificates only; no automated rotation, issuance, RBAC, or audit log.
 - **Distributed deployment:** single-host only; no distributed queue/broker, HA failover, or KMS/HSM integration.
-- **Production validation:** real labeled traffic from the target enclave is still required before operational accuracy or capacity claims. Local synthetic/benchmark/soak outputs are not production metrics.
+- **Production validation:** real labeled traffic from the target enclave is still required before operational accuracy or capacity claims. Local synthetic/benchmark/soak outputs are not production metrics. The ML Lab simulation trains on generated synthetic features and scores exported replay snapshots for mechanics demonstration only; its validation metrics and advisory scores are not calibrated probabilities or production accuracy and never change heuristic alerts.
 - **Optional ML packages:** scikit-learn/LightGBM are still optional and not installed here; pure-Python inference remains the tested default.

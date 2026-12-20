@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 import struct
 import sys
@@ -59,9 +60,54 @@ def _write_pcap(path, frames: list[tuple[int, bytes]]):
     path.write_bytes(b"".join(chunks))
 
 
+def _pcapng_block(endian: str, block_type: int, body: bytes) -> bytes:
+    padded = body + b"\x00" * ((-len(body)) % 4)
+    total_length = 12 + len(padded)
+    return (
+        struct.pack(endian + "II", block_type, total_length)
+        + padded
+        + struct.pack(endian + "I", total_length)
+    )
+
+
+def _write_pcapng(
+    path,
+    frames: list[tuple[float, bytes]],
+    *,
+    linktype: int = 1,
+    endian: str = "<",
+):
+    bom = b"\x4d\x3c\x2b\x1a" if endian == "<" else b"\x1a\x2b\x3c\x4d"
+    chunks = [
+        _pcapng_block(
+            endian,
+            0x0A0D0D0A,
+            bom + struct.pack(endian + "HHq", 1, 0, -1),
+        ),
+        _pcapng_block(
+            endian,
+            1,
+            struct.pack(endian + "HHI", linktype, 0, 65535),
+        ),
+    ]
+    for ts, frame in frames:
+        units = int(round(ts * 1_000_000))
+        epb = struct.pack(
+            endian + "IIIII",
+            0,
+            (units >> 32) & 0xFFFFFFFF,
+            units & 0xFFFFFFFF,
+            len(frame),
+            len(frame),
+        ) + frame
+        chunks.append(_pcapng_block(endian, 6, epb))
+    path.write_bytes(b"".join(chunks))
+
+
 def test_create_adapter_auto_detects_formats_and_rejects_unknown():
     assert detect_adapter_format("sample.pcap") == "pcap"
     assert detect_adapter_format("sample.cap") == "pcap"
+    assert detect_adapter_format("sample.pcapng") == "pcap"
     assert detect_adapter_format("sample.nf") == "netflow"
     assert detect_adapter_format("sample.netflow") == "netflow"
     assert detect_adapter_format("sample.jsonl") == "jsonl"
@@ -121,6 +167,40 @@ def test_pcap_adapter_parses_dns_metadata_and_tcp_syn(tmp_path):
     assert pipeline.metrics.processed == 2
 
 
+def test_pcap_adapter_parses_quic_long_header_metadata_only(tmp_path):
+    # QUIC v1 Initial long header: fixed bit + type 0 (0xC0), version 1,
+    # DCID length 8, SCID length 4, then opaque bytes that must be discarded.
+    quic_payload = (
+        bytes([0xC0])
+        + (1).to_bytes(4, "big")
+        + bytes([8])
+        + b"\xaa" * 8
+        + bytes([4])
+        + b"\xbb" * 4
+        + b"\x00\x10opaque-packet-bytes"
+    )
+    frame = _ethernet_ipv4_udp(
+        bytes([198, 51, 100, 30]), bytes([203, 0, 113, 60]), 54321, 443, quic_payload,
+    )
+    pcap_path = tmp_path / "quic.pcap"
+    _write_pcap(pcap_path, [(1700000200, frame)])
+
+    events = list(PCAPAdapter(pcap_path, source_id="quic-test").iter_events())
+    assert len(events) == 1
+    event = events[0]
+    assert event["event_type"] == "quic"
+    assert event["protocol"] == "UDP"
+    assert event["dst_port"] == 443
+    assert event["tls_fingerprint"] == "quic-v1-dcid8"
+    assert event["tls_version"] == "QUICv1"
+    assert event["quic_version"] == "1"
+    assert event["quic_packet_type"] == "initial"
+    assert event["quic_dcid_len"] == 8
+    # Metadata only: no packet payload content is retained anywhere.
+    assert "opaque" not in str(event)
+    assert "payload" not in event
+
+
 def test_cli_replays_pcap_through_auto_detected_adapter(monkeypatch, capsys, tmp_path):
     from diodeguard import cli
 
@@ -167,15 +247,104 @@ def test_tls_client_hello_parses_ja3_metadata_without_payload_decryption():
     assert _parse_tls_client_hello(b"not a tls handshake") is None
 
 
+def test_pcapng_adapter_parses_wireshark_style_capture(tmp_path):
+    dns_frame = _ethernet_ipv4_udp(
+        bytes([198, 51, 100, 11]), bytes([203, 0, 113, 53]), 53001, 53,
+        _dns_query_payload("wireshark.example", 16),
+    )
+    tcp_frame = _ethernet_ipv4_tcp(
+        bytes([198, 51, 100, 12]), bytes([203, 0, 113, 44]), 41000, 443,
+        b"", flags=0x02,
+    )
+    for endian in ("<", ">"):
+        path = tmp_path / f"wireshark-{endian == '<'}.pcapng"
+        _write_pcapng(path, [(1700000000.25, dns_frame), (1700000001.5, tcp_frame)], endian=endian)
+        assert detect_adapter_format(path) == "pcap"
+        assert isinstance(create_adapter(path), PCAPAdapter)
+        adapter = PCAPAdapter(path, source_id="pcapng-test")
+        events = list(adapter.iter_events())
+        assert len(events) == 2
+        assert adapter.parse_errors == 0
+        dns_event, tcp_event = events
+        assert dns_event["event_type"] == "dns"
+        assert dns_event["query_name"] == "wireshark.example"
+        assert dns_event["record_type"] == "TXT"
+        assert dns_event["src_ip"] == "198.51.100.11"
+        assert dns_event["timestamp"].startswith("2023-11-14T22:13:20.250")
+        assert dns_event["flow_id"] == "pcap-000001"
+        assert tcp_event["protocol"] == "TCP"
+        assert tcp_event["dst_port"] == 443
+        assert tcp_event["syn"] is True
+        assert tcp_event["flow_id"] == "pcap-000002"
+
+
+def test_pcapng_interface_options_simple_and_obsolete_blocks(tmp_path):
+    frame = _ethernet_ipv4_tcp(
+        bytes([198, 51, 100, 14]), bytes([203, 0, 113, 46]), 43000, 443, b"",
+        flags=0x02,
+    )
+
+    def option(code: int, value: bytes) -> bytes:
+        padded = value + b"\x00" * ((-len(value)) % 4)
+        return struct.pack("<HH", code, len(value)) + padded
+
+    idb_body = (
+        struct.pack("<HHI", 1, 0, 65535)
+        + option(9, bytes([9]))  # if_tsresol: nanoseconds
+        + option(14, struct.pack("<q", 100))  # if_tsoffset: +100 seconds
+        + struct.pack("<HH", 0, 0)
+    )
+    ns1 = int(round(1700000000.5 * 1_000_000_000))
+    epb_body = struct.pack(
+        "<IIIII", 0, (ns1 >> 32) & 0xFFFFFFFF, ns1 & 0xFFFFFFFF,
+        len(frame), len(frame),
+    ) + frame
+    ns2 = int(round(1700000001.25 * 1_000_000_000))
+    obsolete_body = struct.pack(
+        "<HHIIII", 0, 0, (ns2 >> 32) & 0xFFFFFFFF, ns2 & 0xFFFFFFFF,
+        len(frame), len(frame),
+    ) + frame
+    simple_body = struct.pack("<I", len(frame)) + frame
+    path = tmp_path / "options.pcapng"
+    path.write_bytes(b"".join((
+        _pcapng_block(
+            "<", 0x0A0D0D0A,
+            b"\x4d\x3c\x2b\x1a" + struct.pack("<HHq", 1, 0, -1),
+        ),
+        _pcapng_block("<", 1, idb_body),
+        _pcapng_block("<", 6, epb_body),
+        _pcapng_block("<", 0x00000BAD, b"ignored-unknown-block"),
+        _pcapng_block("<", 2, obsolete_body),
+        _pcapng_block("<", 3, simple_body),
+    )))
+    adapter = PCAPAdapter(path, source_id="pcapng-options")
+    events = list(adapter.iter_events())
+
+    def iso(epoch: float) -> str:
+        return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%S.%f"
+        )[:-3] + "Z"
+
+    assert adapter.parse_errors == 0
+    assert len(events) == 3
+    assert [event["timestamp"] for event in events] == [
+        iso(1700000100.5), iso(1700000101.25), iso(1700000101.25),
+    ]
+    assert all(event["dst_port"] == 443 for event in events)
+    assert [event["flow_id"] for event in events] == [
+        "pcap-000001", "pcap-000002", "pcap-000003",
+    ]
+
+
 def test_pcap_errors_and_truncated_records(tmp_path):
     missing = tmp_path / "missing.pcap"
     with pytest.raises(AdapterError):
         list(PCAPAdapter(missing).iter_events())
 
-    pcapng = tmp_path / "sample.pcapng"
-    pcapng.write_bytes(b"\x0a\x0d\x0d\x0a" + b"\x00" * 40)
+    bad_pcapng = tmp_path / "bad.pcapng"
+    bad_pcapng.write_bytes(b"\x0a\x0d\x0d\x0a" + b"\x00" * 40)
     with pytest.raises(AdapterError):
-        list(PCAPAdapter(pcapng).iter_events())
+        list(PCAPAdapter(bad_pcapng).iter_events())
 
     truncated = tmp_path / "truncated.pcap"
     truncated.write_bytes(b"\xd4\xc3\xb2\xa1" + struct.pack("<HHIIII", 2, 4, 0, 0, 65535, 1) + b"\x00" * 8)
@@ -186,6 +355,16 @@ def test_pcap_errors_and_truncated_records(tmp_path):
     garbage = tmp_path / "garbage.pcap"
     _write_pcap(garbage, [(1700000000, b"\x00" * 20)])
     adapter = PCAPAdapter(garbage)
+    assert list(adapter.iter_events()) == []
+    assert adapter.parse_errors == 1
+
+    truncated_pcapng = tmp_path / "truncated.pcapng"
+    valid_bytes = tmp_path / "valid.pcapng"
+    _write_pcapng(valid_bytes, [(1700000000, _ethernet_ipv4_tcp(
+        bytes([198, 51, 100, 13]), bytes([203, 0, 113, 45]), 42000, 443, b""
+    ))])
+    truncated_pcapng.write_bytes(valid_bytes.read_bytes()[:-8])
+    adapter = PCAPAdapter(truncated_pcapng)
     assert list(adapter.iter_events()) == []
     assert adapter.parse_errors == 1
 

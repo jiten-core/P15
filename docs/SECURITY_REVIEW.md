@@ -1,6 +1,6 @@
 # DiodeGuard Security and Safety Review
 
-**Scope:** local repository implementation (`diodeguard/`, `dashboard/`, `scripts/`, tests) after the post-MVP roadmap build-out and the local real-world readiness increment (Zeek ingestion, validation, local SIEM export, service packaging/locking/logging, soak checks, optional health auth/TLS).
+**Scope:** local repository implementation (`diodeguard/`, `dashboard/`, `scripts/`, tests) after the post-MVP roadmap build-out and the local real-world readiness plus Wireshark capture/dashboard/synthetic ML simulation increment (pcapng metadata, upload staging, redesigned Streamlit console, advisory synthetic ML simulation, Zeek ingestion, validation, local SIEM export, service packaging/locking/logging, soak checks, optional health auth/TLS).
 
 **Review posture:** passive/read-only metadata analysis for one-way monitoring enclaves per `docs/PRD.md` and `docs/TAD.md`.
 
@@ -8,7 +8,7 @@
 
 ```text
 local replay/capture/export files or spool directory (read-only)
-  -> passive adapters (JSONL, PCAP, NetFlow v5/v9, IPFIX, sFlow v5, Zeek TSV/JSON)
+  -> passive adapters (JSONL, PCAP/pcapng, NetFlow v5/v9, IPFIX, sFlow v5, Zeek TSV/JSON)
   -> normalized metadata event (missing fields stay None; no payload retention)
   -> bounded rolling features (+ optional online link/service baselines)
   -> deterministic detectors -> validated JSONL alerts (local file)
@@ -16,7 +16,7 @@ local replay/capture/export files or spool directory (read-only)
 ```
 
 - No probing, handshakes, source queries, blocking, quarantine, packet sending, inline enforcement, or payload decryption exists in the codebase.
-- TLS/DNS alerts are metadata-only: evidence includes `metadata_only: True`; TLS evidence includes `payload_decrypted: False`; no alert carries a `payload` field. The PCAP, sFlow, and Zeek parsers derive header/DNS/TLS metadata (including JA3-style fingerprint material when exported) and discard application payload bytes/fields.
+- TLS/DNS alerts are metadata-only: evidence includes `metadata_only: True`; TLS evidence includes `payload_decrypted: False`; no alert carries a `payload` field. The PCAP/pcapng, sFlow, and Zeek parsers derive header/DNS/TLS metadata (including JA3-style fingerprint material when exported) and discard application payload bytes/fields.
 - Core detection does not import or depend on the optional copilot or any LLM client.
 - Input adapters and the spool collector only read local files and never modify or delete them.
 - Validation, SIEM exporters, preflight/service rendering, and soak checks operate on local files/state only; service renderers generate files and never install, elevate, or start services.
@@ -37,7 +37,7 @@ Additional runtime tests in `tests/test_production.py` verify the health server 
 
 - **Core library (`diodeguard/`):** no sockets or outbound network clients except opt-in `copilot.py`, which sends sanitized structured alert fields to an explicitly configured endpoint only when enabled with credentials. New core modules (Zeek adapter, validation, exporters, service helpers, soak) use only stdlib local-file operations.
 - **Health endpoint (`scripts/health_server.py`):** outside core detection path. Uses stdlib `ThreadingHTTPServer`, rejects any bind host other than `127.0.0.1`, `localhost`, `::1`, supports only read-only `GET`/`HEAD` on `/health` and `/metrics`, returns `405` for other methods, drains request bodies up to 1 MiB, and caps error details. Optional bearer auth (`--token`, `--token-file`, `DIODEGUARD_HEALTH_TOKEN`) compares tokens in constant time via `hmac.compare_digest` and returns `401` with `WWW-Authenticate: Bearer`; optional user-supplied TLS cert/key enforces TLS >= 1.2. Without a configured token it is unauthenticated; either mode must remain loopback-only and must not be exposed to untrusted networks. No token issuance, RBAC, or rotation is provided.
-- **Dashboard (`dashboard/app.py`):** local Streamlit app; live mode is disabled unless `DIODEGUARD_PASSIVE_ADAPTER` points to a local passive metadata file, and it reads local files only. No outbound connections are opened.
+- **Dashboard (`dashboard/app.py`):** local Streamlit console with five tabs (Monitor, Alerts & Evidence, Traffic & Captures, AI / ML Lab, Benchmark & Safety). Source modes cover demo replay, local capture auto-detection, uploaded Wireshark `.pcap`/`.pcapng`/`.cap` files staged as content-hashed local temporary copies (size/suffix validated, never a socket or live capture), a refreshable passive adapter snapshot only when `DIODEGUARD_PASSIVE_ADAPTER` points to a local passive metadata file, and alert JSONL review. It reads local files, never writes outside local temp/output paths, and opens no outbound connections. The ML Lab's synthetic simulation is advisory-only and never alters heuristic alerts.
 - **Collector/worker/benchmark/stress/model/validation/export/soak/service scripts:** local file I/O and stdout JSON only. `scripts/run_worker.py`/`render_service.py` generate service files but do not install, elevate, or start services. SIEM exporters write local files only and implement no transport.
 
 ## 4. Local data handling and integrity
@@ -51,12 +51,13 @@ Additional runtime tests in `tests/test_production.py` verify the health server 
 - **Service runtime hardening:** worker logging uses local rotating files; single-instance lock is an OS advisory lock on a local lock file; disk guard skips cycles and degrades health when free space is below `min_free_bytes`; stage failures are contained and reported in degraded health reasons. Preflight is read-only; service renderers only generate reviewable files.
 - **Retention:** preserves retained alert lines verbatim, drops malformed/blank lines with counts, rotates numbered backups up to `max_backups`, and rewrites atomically.
 - **Signing:** detached HMAC-SHA256 manifests include artifact name, byte size, SHA-256 digest, algorithm, timestamp, and key fingerprint; verification checks all fields with constant-time HMAC comparison. HMAC key handling: prefer `DIODEGUARD_SIGNING_KEY` or a permission-restricted key file over command-line `--key` (which may appear in shell history/process listings). HMAC is shared-secret integrity, not public-key identity attestation; protect keys and rotate/re-sign after compromise.
-- **Model artifacts:** JSON only (no pickle or executable code loading); optional ML libraries are training-only; exported forest/GBDT trees are scored by bounded-step pure-Python traversals with cycle/step guards. Feature export preserves missing values as `null` and excludes payloads.
+- **Model artifacts and ML simulation:** JSON only (no pickle or executable code loading); optional ML libraries are training-only; exported forest/GBDT trees are scored by bounded-step pure-Python traversals with cycle/step guards. Feature export preserves missing values as `null` and excludes payloads. The synthetic ML simulation (`diodeguard/models/simulation.py`, `scripts/simulate_ml.py`, dashboard ML Lab) trains on generated synthetic features, labels output `production_accuracy_claim: false`, keeps missing values `null`/imputed only as explicitly reported, emits advisory scores without payloads, and never changes deterministic heuristic alerts.
+- **Dashboard upload staging:** uploaded capture bytes are validated by suffix/size (100 MiB cap) and stored as content-hashed local temp copies for read-only passive adapter replay; original uploads are not executed/decrypted, no live capture occurs, and the dashboard creates no sockets.
 - **Health snapshots:** contain metrics/state summaries and error strings, not raw payloads or signing keys. Collector `last_error` includes filenames only.
 
 ## 5. Data minimization and claims
 
-- Synthetic fixtures, synthetic traffic/feature generators, benchmark/soak harnesses, and validation notices explicitly identify synthetic or label-dependent metrics; synthetic metrics are not production accuracy or capacity claims.
+- Synthetic fixtures, synthetic traffic/feature generators, benchmark/soak harnesses, dashboard ML simulation reports, and validation notices explicitly identify synthetic or label-dependent metrics; synthetic metrics are not production accuracy or capacity claims. The dashboard ML simulation trains on generated synthetic feature distributions and scores replay snapshots for mechanics demonstration only; its perfect validation scores on separable synthetic data and top-class distributions are not production accuracy claims.
 - Heuristic confidence is labeled `heuristic_score_uncalibrated`; model scores are labeled uncalibrated or calibrated according to held-out calibration metadata. No code upgrades confidence semantics silently.
 - Benchmark/stress reports declare limits and note that measured numbers are local, workload-specific, and not production capacity guarantees.
 - Evidence constraints remain metadata-only; missing fields are not treated as zero unless a ratio's completeness condition is explicitly satisfied.
@@ -77,4 +78,4 @@ Additional runtime tests in `tests/test_production.py` verify the health server 
 
 ## 7. Review verification summary
 
-Local regression at time of review: `python -m pytest -q` → **139 passed** across 21 test modules (including the 5 safety boundary tests, adapter/collector/queue/signing/health/worker tests, Zeek/validation/export/service/soak/auth/TLS tests, and CLI/dashboard replay tests). Local smoke checks additionally passed for CLI replay (64 events, 10 alerts, 6 classes, 22 suppressed), Zeek strict validation and CEF export, preflight/worker/SIEM/health state, soak continuity/invariants, health bearer auth and local TLS, and Streamlit AppTest replay (64/64 events, 10 alerts, 0 exceptions). No probes, blocking, decryption, enforcement, or return channel exists; remote closeout is complete (changes pushed to `origin/main`, PR #1 merged, issue #2 closed).
+Local regression at time of review: `python -m pytest -q` → **149 passed** across 22 test modules (including the 5 safety boundary tests, adapter/collector/queue/signing/health/worker tests, pcapng parsing and dashboard upload staging/replay tests, synthetic ML simulation tests, Zeek/validation/export/service/soak/auth/TLS tests, and CLI/dashboard replay tests). Local smoke checks additionally passed for CLI replay (64 events, 10 alerts, 6 classes, 22 suppressed), Zeek strict validation and CEF export, preflight/worker/SIEM/health state, soak continuity/invariants, health bearer auth and local TLS, synthetic ML simulation CLI/report, and Streamlit AppTest replay (64/64 events, 10 alerts, 0 exceptions; default and after Finish Replay/ML simulation/benchmark interactions). No probes, blocking, decryption, enforcement, or return channel exists; remote closeout is complete (changes pushed to `origin/main`, PR #1 merged, issue #2 closed).

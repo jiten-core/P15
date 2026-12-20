@@ -18,6 +18,12 @@ from .train import (
     fit_platt,
     train_classifier,
 )
+from .simulation import (
+    SYNTHETIC_DISCLOSURE,
+    run_ml_simulation,
+    score_bundle_records,
+    train_synthetic_bundle,
+)
 
 __all__ = [
     "ModelArtifact",
@@ -34,4 +40,8 @@ __all__ = [
     "train_classifier",
     "train_per_class_bundle",
     "build_evaluation_report",
+    "SYNTHETIC_DISCLOSURE",
+    "run_ml_simulation",
+    "score_bundle_records",
+    "train_synthetic_bundle",
 ]

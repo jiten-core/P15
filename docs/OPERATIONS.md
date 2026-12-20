@@ -94,7 +94,7 @@ python scripts/collect.py --spool-dir var/spool \
 ```
 
 Behavior notes:
-- Supported patterns: `*.jsonl`, `*.ndjson`, `*.log`, `*.zeek`, `*.pcap`, `*.cap`, `*.nf`, `*.netflow`, `*.nfv5`, `*.nfv9`, `*.nfv10`, `*.ipfix`, `*.sflow`, `*.sf`. Hidden files and temp suffixes (`.tmp`, `.part`, `.swp`, `.lock`) are ignored.
+- Supported patterns: `*.jsonl`, `*.ndjson`, `*.log`, `*.zeek`, `*.pcap`, `*.cap`, `*.pcapng`, `*.nf`, `*.netflow`, `*.nfv5`, `*.nfv9`, `*.nfv10`, `*.ipfix`, `*.sflow`, `*.sf`. Hidden files and temp suffixes (`.tmp`, `.part`, `.swp`, `.lock`) are ignored.
 - JSONL and Zeek text files are tailed by byte offset. An incomplete trailing line without a newline is left for the next cycle. Malformed lines increment parse errors and are skipped safely. Zeek TSV header state (`#separator`, `#fields`, unset/empty markers, log path) is persisted in the collector checkpoint as `zeek_state` so tailing can resume mid-file; `.log`/`.zeek` text auto-detects as Zeek, while binary magic still routes to PCAP/NetFlow/IPFIX/sFlow. Unsupported Zeek log types (for example `http`) are counted in `skipped_records`/`skipped_log_types`.
 - Binary files are parsed through the passive adapter factory and recorded with size and SHA-256; unchanged completed files are skipped. If a file grows or changes, it is processed again. Truncated/rewritten Zeek files restart safely from byte 0.
 - Input files are never modified or deleted.
@@ -227,12 +227,17 @@ python -m diodeguard.models.export --input data/demo_flows.jsonl --output var/fe
 # Per-class bundle with synthetic fixture (clearly not production accuracy)
 python scripts/train_models.py --output-dir var/models_bundle --synthetic-samples-per-class 120 --epochs 400
 
+# Synthetic ML simulation report (advisory mechanics demo; never alters heuristic alerts)
+python scripts/simulate_ml.py --input data/demo_flows.jsonl --report var/reports/ml_simulation.json --samples-per-class 20 --epochs 40 --max-records 64
+
 # Sign the manifest and evaluation report for provenance
 python scripts/sign_artifact.py sign --path var/models_bundle/bundle.json --key-file var/keys/diodeguard.key
 python scripts/sign_artifact.py sign --path var/models_bundle/evaluation_report.json --key-file var/keys/diodeguard.key
 ```
 
 `scikit-learn`/`lightgbm` are optional and not in `requirements.txt`; install them only if you intend to train those model types. Inference for logistic, exported Isolation Forest, and exported LightGBM trees is pure Python. Training on synthetic fixtures is for code-path validation; production models require representative labeled traffic with time/site-separated validation and honest evaluation reporting.
+
+The dashboard's **AI / ML Lab** tab runs the same synthetic simulation against the loaded replay's feature snapshots and labels results as advisory simulation output (`production_accuracy_claim: false`). The dashboard's **Traffic & Captures** tab can stage an uploaded Wireshark `.pcap`/`.pcapng`/`.cap` file as a content-hashed local temporary copy (100 MiB cap) for read-only metadata replay and inspection; it never captures a live interface or retains payload columns. Both paths read/write local files only.
 
 ## 9. Benchmarks and smoke checks
 
@@ -259,7 +264,7 @@ python scripts/validate_data.py --input var/spool \
 python scripts/validate_data.py --input var/labeled.jsonl --label-field label --output var/reports/labeled.json
 ```
 
-`--input` accepts one or more files or directories; directories expand supported suffixes (`.jsonl`, `.ndjson`, `.log`, `.zeek`, `.pcap`, `.cap`, `.nf`, `.netflow`, `.nfv5`, `.nfv9`, `.nfv10`, `.ipfix`, `.sflow`, `.sf`). The report includes:
+`--input` accepts one or more files or directories; directories expand supported suffixes (`.jsonl`, `.ndjson`, `.log`, `.zeek`, `.pcap`, `.cap`, `.pcapng`, `.nf`, `.netflow`, `.nfv5`, `.nfv9`, `.nfv10`, `.ipfix`, `.sflow`, `.sf`). The report includes:
 - Per-file and total format, size, optional SHA-256 (`--include-hash`), records seen, valid/invalid events, adapter parse errors, processing errors, skipped Zeek records/log types, alerts, and file errors.
 - Field presence and missing-field rates for key metadata fields (missing values are never coerced to zero).
 - Timestamp first/last, out-of-order count, min/max inter-event gaps; event-type, protocol, source/destination IP, and destination-port top counts.
@@ -362,4 +367,4 @@ Run the worker under a dedicated least-privilege account with read-only access t
 
 ## 16. Out of scope
 
-Distributed brokers, dashboard authentication/RBAC, user accounts/RBAC or automated token/certificate rotation for the health endpoint, automated key rotation/KMS, external SIEM transport, multi-node failover, direct sensor streaming protocols, pcapng, full vendor IE dictionaries, and production model validation against real labeled traffic are deployment-specific follow-ups. The health endpoint's optional static bearer token and user-supplied TLS are local hardening only, not a replacement for enclave access controls. None of these omissions change the passive/read-only boundary: do not add outbound probing, blocking, decryption, or return-channel behavior.
+Distributed brokers, dashboard authentication/RBAC, user accounts/RBAC or automated token/certificate rotation for the health endpoint, automated key rotation/KMS, external SIEM transport, multi-node failover, direct sensor streaming protocols, live interface capture, full vendor IE dictionaries, and production model validation against real labeled traffic are deployment-specific follow-ups. The health endpoint's optional static bearer token and user-supplied TLS are local hardening only, not a replacement for enclave access controls. None of these omissions change the passive/read-only boundary: do not add outbound probing, blocking, decryption, or return-channel behavior.

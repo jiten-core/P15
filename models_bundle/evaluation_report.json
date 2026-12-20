@@ -1,0 +1,409 @@
+{
+  "bundle_version": "bundle-1",
+  "classes": {
+    "c2_beaconing": {
+      "calibrated": true,
+      "candidates": [
+        {
+          "error": null,
+          "model_type": "logistic",
+          "score": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "selected": true,
+          "skipped": false,
+          "validation_metrics": {
+            "f1": 1.0,
+            "false_positive_rate": 0.0,
+            "false_positives_per_hour": 0.0,
+            "fn": 0,
+            "fp": 0,
+            "mean_detection_delay_s": null,
+            "pr_auc": 1.0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "samples": 252,
+            "threshold": 0.5,
+            "tn": 216,
+            "tp": 36
+          }
+        }
+      ],
+      "model_type": "logistic",
+      "model_version": "c2_beaconing-logistic-v0.1",
+      "split": "time-ordered",
+      "threshold": 0.5,
+      "train_metrics": {
+        "f1": 1.0,
+        "false_positive_rate": 0.0,
+        "false_positives_per_hour": null,
+        "fn": 0,
+        "fp": 0,
+        "mean_detection_delay_s": null,
+        "pr_auc": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "samples": 588,
+        "threshold": 0.5,
+        "tn": 504,
+        "tp": 84
+      },
+      "validation_metrics": {
+        "f1": 1.0,
+        "false_positive_rate": 0.0,
+        "false_positives_per_hour": 0.0,
+        "fn": 0,
+        "fp": 0,
+        "mean_detection_delay_s": null,
+        "pr_auc": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "samples": 252,
+        "threshold": 0.5,
+        "tn": 216,
+        "tp": 36
+      }
+    },
+    "data_exfiltration": {
+      "calibrated": true,
+      "candidates": [
+        {
+          "error": null,
+          "model_type": "logistic",
+          "score": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "selected": true,
+          "skipped": false,
+          "validation_metrics": {
+            "f1": 1.0,
+            "false_positive_rate": 0.0,
+            "false_positives_per_hour": 0.0,
+            "fn": 0,
+            "fp": 0,
+            "mean_detection_delay_s": null,
+            "pr_auc": 1.0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "samples": 252,
+            "threshold": 0.5,
+            "tn": 216,
+            "tp": 36
+          }
+        }
+      ],
+      "model_type": "logistic",
+      "model_version": "data_exfiltration-logistic-v0.1",
+      "split": "time-ordered",
+      "threshold": 0.5,
+      "train_metrics": {
+        "f1": 1.0,
+        "false_positive_rate": 0.0,
+        "false_positives_per_hour": null,
+        "fn": 0,
+        "fp": 0,
+        "mean_detection_delay_s": null,
+        "pr_auc": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "samples": 588,
+        "threshold": 0.5,
+        "tn": 504,
+        "tp": 84
+      },
+      "validation_metrics": {
+        "f1": 1.0,
+        "false_positive_rate": 0.0,
+        "false_positives_per_hour": 0.0,
+        "fn": 0,
+        "fp": 0,
+        "mean_detection_delay_s": null,
+        "pr_auc": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "samples": 252,
+        "threshold": 0.5,
+        "tn": 216,
+        "tp": 36
+      }
+    },
+    "ddos": {
+      "calibrated": true,
+      "candidates": [
+        {
+          "error": null,
+          "model_type": "logistic",
+          "score": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "selected": true,
+          "skipped": false,
+          "validation_metrics": {
+            "f1": 1.0,
+            "false_positive_rate": 0.0,
+            "false_positives_per_hour": 0.0,
+            "fn": 0,
+            "fp": 0,
+            "mean_detection_delay_s": null,
+            "pr_auc": 1.0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "samples": 252,
+            "threshold": 0.5,
+            "tn": 216,
+            "tp": 36
+          }
+        }
+      ],
+      "model_type": "logistic",
+      "model_version": "ddos-logistic-v0.1",
+      "split": "time-ordered",
+      "threshold": 0.5,
+      "train_metrics": {
+        "f1": 1.0,
+        "false_positive_rate": 0.0,
+        "false_positives_per_hour": null,
+        "fn": 0,
+        "fp": 0,
+        "mean_detection_delay_s": null,
+        "pr_auc": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "samples": 588,
+        "threshold": 0.5,
+        "tn": 504,
+        "tp": 84
+      },
+      "validation_metrics": {
+        "f1": 1.0,
+        "false_positive_rate": 0.0,
+        "false_positives_per_hour": 0.0,
+        "fn": 0,
+        "fp": 0,
+        "mean_detection_delay_s": null,
+        "pr_auc": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "samples": 252,
+        "threshold": 0.5,
+        "tn": 216,
+        "tp": 36
+      }
+    },
+    "dga_dns_tunnelling": {
+      "calibrated": true,
+      "candidates": [
+        {
+          "error": null,
+          "model_type": "logistic",
+          "score": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "selected": true,
+          "skipped": false,
+          "validation_metrics": {
+            "f1": 1.0,
+            "false_positive_rate": 0.0,
+            "false_positives_per_hour": 0.0,
+            "fn": 0,
+            "fp": 0,
+            "mean_detection_delay_s": null,
+            "pr_auc": 1.0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "samples": 252,
+            "threshold": 0.5,
+            "tn": 216,
+            "tp": 36
+          }
+        }
+      ],
+      "model_type": "logistic",
+      "model_version": "dga_dns_tunnelling-logistic-v0.1",
+      "split": "time-ordered",
+      "threshold": 0.5,
+      "train_metrics": {
+        "f1": 1.0,
+        "false_positive_rate": 0.0,
+        "false_positives_per_hour": null,
+        "fn": 0,
+        "fp": 0,
+        "mean_detection_delay_s": null,
+        "pr_auc": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "samples": 588,
+        "threshold": 0.5,
+        "tn": 504,
+        "tp": 84
+      },
+      "validation_metrics": {
+        "f1": 1.0,
+        "false_positive_rate": 0.0,
+        "false_positives_per_hour": 0.0,
+        "fn": 0,
+        "fp": 0,
+        "mean_detection_delay_s": null,
+        "pr_auc": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "samples": 252,
+        "threshold": 0.5,
+        "tn": 216,
+        "tp": 36
+      }
+    },
+    "encrypted_session_anomaly": {
+      "calibrated": true,
+      "candidates": [
+        {
+          "error": null,
+          "model_type": "logistic",
+          "score": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "selected": true,
+          "skipped": false,
+          "validation_metrics": {
+            "f1": 1.0,
+            "false_positive_rate": 0.0,
+            "false_positives_per_hour": 0.0,
+            "fn": 0,
+            "fp": 0,
+            "mean_detection_delay_s": null,
+            "pr_auc": 1.0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "samples": 252,
+            "threshold": 0.5,
+            "tn": 216,
+            "tp": 36
+          }
+        }
+      ],
+      "model_type": "logistic",
+      "model_version": "encrypted_session_anomaly-logistic-v0.1",
+      "split": "time-ordered",
+      "threshold": 0.5,
+      "train_metrics": {
+        "f1": 1.0,
+        "false_positive_rate": 0.0,
+        "false_positives_per_hour": null,
+        "fn": 0,
+        "fp": 0,
+        "mean_detection_delay_s": null,
+        "pr_auc": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "samples": 588,
+        "threshold": 0.5,
+        "tn": 504,
+        "tp": 84
+      },
+      "validation_metrics": {
+        "f1": 1.0,
+        "false_positive_rate": 0.0,
+        "false_positives_per_hour": 0.0,
+        "fn": 0,
+        "fp": 0,
+        "mean_detection_delay_s": null,
+        "pr_auc": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "samples": 252,
+        "threshold": 0.5,
+        "tn": 216,
+        "tp": 36
+      }
+    },
+    "reconnaissance": {
+      "calibrated": true,
+      "candidates": [
+        {
+          "error": null,
+          "model_type": "logistic",
+          "score": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "selected": true,
+          "skipped": false,
+          "validation_metrics": {
+            "f1": 1.0,
+            "false_positive_rate": 0.0,
+            "false_positives_per_hour": 0.0,
+            "fn": 0,
+            "fp": 0,
+            "mean_detection_delay_s": null,
+            "pr_auc": 1.0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "samples": 252,
+            "threshold": 0.5,
+            "tn": 216,
+            "tp": 36
+          }
+        }
+      ],
+      "model_type": "logistic",
+      "model_version": "reconnaissance-logistic-v0.1",
+      "split": "time-ordered",
+      "threshold": 0.5,
+      "train_metrics": {
+        "f1": 1.0,
+        "false_positive_rate": 0.0,
+        "false_positives_per_hour": null,
+        "fn": 0,
+        "fp": 0,
+        "mean_detection_delay_s": null,
+        "pr_auc": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "samples": 588,
+        "threshold": 0.5,
+        "tn": 504,
+        "tp": 84
+      },
+      "validation_metrics": {
+        "f1": 1.0,
+        "false_positive_rate": 0.0,
+        "false_positives_per_hour": 0.0,
+        "fn": 0,
+        "fp": 0,
+        "mean_detection_delay_s": null,
+        "pr_auc": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "samples": 252,
+        "threshold": 0.5,
+        "tn": 216,
+        "tp": 36
+      }
+    }
+  },
+  "dataset_source": "synthetic:samples_per_class=120,seed=1337",
+  "disclosure": "Metrics come from the local time-ordered validation split supplied to training; synthetic fixture metrics are not production accuracy.",
+  "feature_count": 34,
+  "macro_average": {
+    "f1": 1.0,
+    "false_positive_rate": 0.0,
+    "pr_auc": 1.0,
+    "precision": 1.0,
+    "recall": 1.0
+  },
+  "production_accuracy_claim": false,
+  "report_type": "per_class_validation_evaluation",
+  "samples": 840,
+  "trained_at": "2026-12-20T08:37:33Z"
+}

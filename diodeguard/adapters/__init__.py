@@ -20,7 +20,7 @@ DEFAULT_SOURCE_IDS = {
     "zeek": "zeek-replay",
 }
 
-PCAP_SUFFIXES = (".pcap", ".cap")
+PCAP_SUFFIXES = (".pcap", ".cap", ".pcapng")
 NETFLOW_SUFFIXES = (".nf", ".netflow", ".nfv5", ".nfv9")
 IPFIX_SUFFIXES = (".ipfix", ".nfv10")
 SFLOW_SUFFIXES = (".sflow", ".sf")
@@ -40,6 +40,7 @@ def _sniff_binary_format(path: Path) -> str | None:
     if prefix[:4] in (
         b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4",
         b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d",
+        b"\x0a\x0d\x0d\x0a",
     ):
         return "pcap"
     # sFlow v5 datagrams begin with a 32-bit version number 5 followed by an
@@ -143,7 +144,7 @@ def create_adapter(
         return ZeekAdapter(path, source_id=resolved_source_id)
     raise ValueError(
         f"unsupported adapter format {format!r}; "
-        "choose auto, jsonl, pcap, netflow, ipfix, sflow, or zeek"
+        "choose auto, jsonl, pcap (classic PCAP or pcapng), netflow, ipfix, sflow, or zeek"
     )
 
 

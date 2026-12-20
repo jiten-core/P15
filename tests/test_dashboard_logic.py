@@ -11,12 +11,18 @@ from dashboard.logic import (
     count_by_field,
     directional_bytes_points,
     dns_points,
+    entity_summary,
     fanout_points,
     filter_alerts,
+    format_display_name,
+    matches_display_filter,
     parse_alert_epoch,
+    passive_file_signature,
     rate_series,
     severity_counts,
+    stage_uploaded_capture,
     timeline_points,
+    top_destinations,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -146,6 +152,206 @@ def test_filters_counts_timeline_and_series():
     assert len(fanout_points(history)) == 3
     assert len(beacon_points(history)) == 1
     assert len(directional_bytes_points(history)) == 3
+
+
+def test_replay_controller_history_includes_flow_metadata():
+    controller = ReplayController(DEMO_PATH, source_id="dashboard-test")
+    controller.step(3)
+    history = list(controller.history)
+    assert history[0]["src_ip"] == "198.51.100.1"
+    assert history[0]["dst_ip"] == "203.0.113.10"
+    assert history[0]["src_port"] == 40000
+    assert history[0]["dst_port"] == 443
+    assert history[0]["protocol"] == "TCP"
+    assert history[0]["bytes_out"] is not None
+    assert history[0]["epoch"] is not None
+    assert "window_event_count" in history[0]
+    metrics = controller.metrics()
+    assert metrics["adapter_format"] == "jsonl"
+    assert metrics["truncated"] is False
+    assert format_display_name("pcap") == "PCAP / pcapng (Wireshark-compatible)"
+    assert format_display_name(None) == "Unknown"
+    assert format_display_name("custom") == "custom"
+
+
+def test_replay_controller_auto_detects_pcapng_and_caps_events(tmp_path):
+    from datetime import datetime, timezone
+    import struct
+
+    def block(block_type: int, body: bytes) -> bytes:
+        padded = body + b"\x00" * ((-len(body)) % 4)
+        length = 12 + len(padded)
+        return (
+            struct.pack("<II", block_type, length)
+            + padded
+            + struct.pack("<I", length)
+        )
+
+    src = bytes([198, 51, 100, 20])
+    dst = bytes([203, 0, 113, 40])
+    tcp = struct.pack("!HHIIBBHHH", 45000, 443, 1, 0, (5 << 4), 0x02, 65535, 0, 0)
+    ip = struct.pack(
+        "!BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp), 1, 0, 64, 6, 0, src, dst
+    )
+    frame = b"\x00" * 12 + struct.pack("!H", 0x0800) + ip + tcp
+    micros = int(round(1700000000.5 * 1_000_000))
+    packet_body = struct.pack(
+        "<IIIII", 0, (micros >> 32) & 0xFFFFFFFF, micros & 0xFFFFFFFF,
+        len(frame), len(frame),
+    ) + frame
+    pcapng = tmp_path / "upload.pcapng"
+    pcapng.write_bytes(b"".join((
+        block(0x0A0D0D0A, b"\x4d\x3c\x2b\x1a" + struct.pack("<HHq", 1, 0, -1)),
+        block(1, struct.pack("<HHI", 1, 0, 65535)),
+        block(6, packet_body),
+        block(6, packet_body),
+    )))
+
+    controller = ReplayController(pcapng, input_format="auto", max_events=1)
+    assert controller.fixture_error is None
+    assert controller.adapter_format == "pcap"
+    assert controller.total_events == 1
+    assert controller.truncated is True
+    controller.step(1)
+    row = list(controller.history)[0]
+    assert row["dst_port"] == 443
+    assert row["protocol"] == "TCP"
+    assert row["src_ip"] == "198.51.100.20"
+    assert row["timestamp"] == (
+        datetime.fromtimestamp(1700000000.5, tz=timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%S.%f"
+        )[:-3] + "Z"
+    )
+
+
+def test_replay_controller_reports_adapter_errors(tmp_path):
+    bad = tmp_path / "bad.pcapng"
+    bad.write_bytes(b"\x0a\x0d\x0d\x0a" + b"\x00" * 40)
+    controller = ReplayController(bad, input_format="auto")
+    assert controller.total_events == 0
+    assert controller.finished is True
+    assert controller.fixture_errors == 1
+    assert controller.fixture_error
+
+
+def test_stage_uploaded_capture_local_hash_staging(tmp_path):
+    payload = b"\xd4\xc3\xb2\xa1" + b"capture-bytes"
+    first = stage_uploaded_capture(
+        payload, r"..\nested\My Capture.pcapng", staging_dir=tmp_path
+    )
+    staged = Path(first["path"])
+    assert staged.exists()
+    assert staged.parent == tmp_path
+    assert staged.suffix == ".pcapng"
+    assert staged.read_bytes() == payload
+    assert first["filename"] == "My Capture.pcapng"
+    assert len(first["sha256"]) == 64
+    assert first["size_bytes"] == len(payload)
+
+    second = stage_uploaded_capture(
+        payload, "copy.PCAPNG", staging_dir=tmp_path
+    )
+    assert second["path"] == first["path"]
+    assert len(list(tmp_path.iterdir())) == 1
+
+    with pytest.raises(ValueError, match="empty"):
+        stage_uploaded_capture(b"", "empty.pcap", staging_dir=tmp_path)
+    with pytest.raises(ValueError, match="unsupported"):
+        stage_uploaded_capture(b"data", "flows.txt", staging_dir=tmp_path)
+    with pytest.raises(ValueError, match="limit"):
+        stage_uploaded_capture(b"data", "big.pcap", staging_dir=tmp_path, max_bytes=2)
+
+
+def test_entity_summary_and_top_destinations():
+    history = [
+        {"epoch": 100.0, "timestamp": "t0", "src_ip": "198.51.100.1", "dst_ip": "203.0.113.8",
+         "protocol": "UDP", "event_type": "quic", "tls_fingerprint": "quic-v1-dcid8",
+         "bytes_out": 1000, "bytes_in": 500, "packets": 10},
+        {"epoch": 110.0, "timestamp": "t1", "src_ip": "198.51.100.2", "dst_ip": "203.0.113.8",
+         "protocol": "TCP", "event_type": "flow", "tls_fingerprint": "ja3-demo",
+         "bytes_out": 3000, "bytes_in": None, "packets": 20},
+        {"epoch": 120.0, "timestamp": "t2", "src_ip": "198.51.100.1", "dst_ip": "203.0.113.53",
+         "protocol": "UDP", "event_type": "dns", "query_name": "example.test",
+         "bytes_out": 100, "bytes_in": 900, "packets": 2},
+    ]
+    summary = entity_summary(history)
+    assert summary["events"] == 3
+    assert summary["unique_sources"] == 2
+    assert summary["unique_destinations"] == 2
+    assert summary["protocols"] == {"TCP": 1, "UDP": 2}
+    assert summary["top_protocol"] == "UDP"
+    assert summary["dns_events"] == 1
+    assert summary["tls_events"] == 1  # QUIC fingerprint is not counted as TLS
+    assert summary["quic_events"] == 1
+    assert summary["bytes_out"] == 4100
+    assert summary["bytes_in"] == 1400
+    assert summary["packets"] == 32
+    assert summary["span_seconds"] == 20.0
+    assert summary["represented_mbps"] == round(5500 * 8 / 20 / 1_000_000, 6)
+
+    assert entity_summary([])["represented_mbps"] == 0.0
+
+    ranked = top_destinations(history)
+    assert [row["Destination"] for row in ranked] == ["203.0.113.8", "203.0.113.53"]
+    assert ranked[0]["Events"] == 2
+    assert ranked[0]["Bytes out"] == 4000
+    assert ranked[0]["Bytes in"] == 500
+    assert ranked[0]["Packets"] == 30
+    assert top_destinations(history, limit=1)[0]["Destination"] == "203.0.113.8"
+
+
+def test_passive_file_signature_detects_spool_changes(tmp_path):
+    spool = tmp_path / "passive.pcap"
+    spool.write_bytes(b"v1-bytes")
+    first = passive_file_signature(spool, "passive-adapter")
+    assert first[2] == 8
+    assert first[3] is not None
+    assert passive_file_signature(spool, "passive-adapter") == first
+
+    spool.write_bytes(b"v1-bytes-plus-more")
+    changed = passive_file_signature(spool, "passive-adapter")
+    assert changed != first
+    assert changed[2] > first[2]
+
+    missing = passive_file_signature(tmp_path / "missing.pcap", "passive-adapter")
+    assert missing[2] is None and missing[3] is None
+
+
+def test_matches_display_filter_wireshark_style():
+    dns_row = {
+        "Timestamp": "t", "Flow": "pcap-1", "Type": "dns", "Proto": "UDP",
+        "Source": "198.51.100.10", "Sport": 53100, "Destination": "203.0.113.53",
+        "Dport": 53, "Info (metadata only)": "DNS TXT a8f3.example.net",
+        "Bytes out": 80, "Bytes in": None, "Packets": 1, "Alerts": 0,
+    }
+    tls_row = {
+        "Timestamp": "t", "Flow": "pcap-2", "Type": "flow", "Proto": "TCP",
+        "Source": "198.51.100.20", "Sport": 49100, "Destination": "203.0.113.80",
+        "Dport": 443, "Info (metadata only)": "TLS TLS1.3 · SNI telemetry.example.net · ja3-abc",
+        "Bytes out": 600, "Bytes in": None, "Packets": 1, "Alerts": 0,
+    }
+    quic_row = dict(tls_row, Type="quic", Proto="UDP", Dport=443,
+                    **{"Info (metadata only)": "QUIC QUICv1 · quic-v1-dcid8"})
+
+    assert matches_display_filter(dns_row, "")
+    assert matches_display_filter(dns_row, "dns")
+    assert matches_display_filter(dns_row, "udp.dstport == 53")
+    assert matches_display_filter(dns_row, "ip.src==198.51.100.10")
+    assert matches_display_filter(dns_row, "ip.addr == 203.0.113.53")
+    assert matches_display_filter(dns_row, "dns.qry.name contains a8f3")
+    assert matches_display_filter(dns_row, "198.51.100.10")  # bare substring
+    assert not matches_display_filter(dns_row, "tls")
+    assert not matches_display_filter(dns_row, "tcp.dstport == 443")
+    assert not matches_display_filter(dns_row, "ip.src == 198.51.100.99")
+    assert matches_display_filter(dns_row, "dns ip.src == 198.51.100.10")
+    assert not matches_display_filter(dns_row, "dns ip.src == 198.51.100.99")
+
+    assert matches_display_filter(tls_row, "tls")
+    assert matches_display_filter(tls_row, "tcp.dstport == 443")
+    assert matches_display_filter(tls_row, "tls.sni contains telemetry")
+    assert matches_display_filter(tls_row, "tcp.port != 80")
+    assert matches_display_filter(quic_row, "quic")
+    assert matches_display_filter(quic_row, "udp.port == 443")
 
 
 def test_replay_controller_metrics_history_behavior_series():

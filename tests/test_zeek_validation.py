@@ -457,6 +457,15 @@ def test_validation_detects_malformed_invalid_and_out_of_order(tmp_path):
     assert metrics["per_class"]["ddos"]["fp"] == 1
 
 
+def test_validation_expands_pcapng_inputs(tmp_path):
+    from diodeguard.validation import SUPPORTED_SUFFIXES
+
+    assert ".pcapng" in SUPPORTED_SUFFIXES
+    (tmp_path / "capture.pcapng").write_bytes(b"\x0a\x0d\x0d\x0a" + b"\x00" * 20)
+    (tmp_path / "notes.txt").write_text("ignored", encoding="utf-8")
+    assert [path.name for path in expand_inputs([tmp_path])] == ["capture.pcapng"]
+
+
 def test_validate_data_cli_strict_success_and_failure(tmp_path, monkeypatch, capsys):
     spec = importlib.util.spec_from_file_location(
         "validate_data_script", ROOT / "scripts" / "validate_data.py"

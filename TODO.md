@@ -67,8 +67,8 @@ Tracks implementation of `docs/TAD.md` (v0.1) one section at a time, including t
 
 ## 10. Repository module layout
 - [x] `diodeguard/schema.py`, `features.py`, `detectors.py`, `pipeline.py`, `cli.py`
-- [x] `diodeguard/adapters/{jsonl,pcap,netflow,ipfix,sflow}.py`
-- [x] `diodeguard/models/{train,inference,export,bundle}.py`
+- [x] `diodeguard/adapters/{jsonl,pcap,netflow,ipfix,sflow,zeek}.py`
+- [x] `diodeguard/models/{train,inference,export,bundle,simulation}.py`
 - [x] `diodeguard/{collector,checkpoint,queue,retention,signing,config,health,worker,baselines,sketches,synthetic,stress,benchmark,alerts,safety,copilot}.py`
 - [x] `dashboard/{app.py,logic.py}`
 - [x] `scripts/{benchmark,collect,run_worker,example_operations,health_server,retention,sign_artifact,stress_benchmark,train_models}.py`
@@ -141,7 +141,7 @@ Tracks implementation of `docs/TAD.md` (v0.1) one section at a time, including t
 - [x] Deployment boundary / operations documentation (`docs/OPERATIONS.md`), sample config, config-driven `WorkerRuntime`, and example run script (`scripts/example_operations.py`)
 
 ### E. Closeout
-- [x] Full test suite (latest `139 passed` across 21 modules, including real-world increment tests), CLI replay, feature export, benchmark, safety tests, and dashboard regression verification
+- [x] Full test suite (latest `149 passed` across 22 modules, including real-world increment, pcapng/dashboard staging, and synthetic ML simulation tests), CLI replay, feature export, benchmark, safety tests, and dashboard regression verification
 - [x] Update README / TAD implementation notes / demo script with all new capabilities and honest limitations
 - [x] Commit local roadmap work with a clear message
 - [x] Remote push / PR #1 merge / GitHub issue closeout (`origin/main` pushed through `34666ef`, PR #1 merged, issue #2 closed)
@@ -153,6 +153,35 @@ Tracks implementation of `docs/TAD.md` (v0.1) one section at a time, including t
 - [x] Service operations hardening: read-only preflight (`scripts/preflight.py`), rotating logs, cross-process single-instance lock, disk-free guard, per-cycle error containment/degraded reasons, graceful SIGTERM/SIGINT/SIGBREAK shutdown; generated systemd/Windows service definitions (`scripts/render_service.py`, never installs/elevates)
 - [x] Deterministic synthetic soak/continuity harness (`diodeguard/soak.py`, `scripts/soak_test.py`) for latency/memory/bounded-state/alert-invariant/checkpoint-restore checks
 - [x] Loopback-only health endpoint optional bearer auth (`--token`, `--token-file`, `DIODEGUARD_HEALTH_TOKEN`) and optional user-supplied TLS (>= 1.2), preserving read-only `GET`/`HEAD`
-- [x] Local verification: `139 passed`; smoke checks passed for CLI demo, Zeek strict validation + CEF export, preflight/worker/SIEM/health, soak continuity/invariants, health bearer auth + local TLS, and Streamlit AppTest (64/64 events, 10 alerts, 0 exceptions)
+- [x] Local verification: `149 passed` after pcapng/dashboard/ML simulation additions; smoke checks passed for CLI demo, Zeek strict validation + CEF export, preflight/worker/SIEM/health, soak continuity/invariants, health bearer auth + local TLS, synthetic ML simulation CLI/report, and Streamlit AppTest (64/64 events, 10 alerts, 0 exceptions)
 - [x] Documentation updated: README, OPERATIONS, SECURITY_REVIEW, runtime config example, TAD/ARCHITECTURE/DEMO_SCRIPT notes, and new `docs/REAL_WORLD_READINESS.md`
 - [x] Remote push / PR #1 merge / GitHub issue closeout for this increment (`origin/main` pushed, PR #1 merged, issue #2 closed)
+
+### G. Wireshark capture, dashboard refresh, and synthetic ML simulation
+- [x] pcapng passive metadata adapter (big/little endian Section Header, Interface Description `if_tsresol`/`if_tsoffset`, Enhanced/Simple/obsolete Packet blocks, unknown-block skip) alongside classic PCAP; factory/validation/collector suffix + magic detection
+- [x] Dashboard replay refactor: auto-detected replay formats, event caps/truncation acknowledgement, metadata history, alert filters, filtered JSONL download, and content-hashed upload staging for `.pcap`/`.pcapng`/`.cap` under a 100 MiB cap (local temp copy only)
+- [x] Redesigned dark SOC-style Streamlit console with five tabs: Monitor, Alerts & Evidence, Traffic & Captures (Wireshark-style metadata explorer, no payload columns), AI / ML Lab, Benchmark & Safety
+- [x] Synthetic ML simulation module (`diodeguard/models/simulation.py`) and CLI (`scripts/simulate_ml.py`) with per-class advisory scores, synthetic validation metrics, feature coverage, `production_accuracy_claim: false`, and JSON report export; never alters heuristic alerts
+- [x] Tests added: `tests/test_ml_simulation.py` plus pcapng/dashboard replay/upload-staging coverage (`149 passed` across 22 modules)
+- [x] Docs updated for pcapng, dashboard, ML simulation, and latest test counts
+
+### H. Vercel-style light/dark UI and richer dashboard data (problem-statement alignment)
+- [x] Light/dark mode toggle in the sidebar (Vercel-style: pure-black dark ramp, white light ramp, monochrome black/white interactive emphasis, quiet surface shadow in light mode only) — token flip re-renders panels, native controls, badges, and every Plotly chart on the same rerun (`dashboard/theme.py` `LIGHT_CSS` + `PLOT_TOKENS`, `dg_light_mode` session key)
+- [x] Strict colour language kept in both modes: hue only for severity/status dots and severity chart traces; threat classes monochrome; severity also encoded by marker shape
+- [x] No emoji anywhere in the UI; inline SVG stroke icons for custom HTML, Material Symbols for native widgets
+- [x] Traffic & Captures entity summary: unique sources/destinations, protocol mix/top protocol, DNS/TLS/QUIC event counts, capture span, represented Mbps, bytes/packets (`dashboard/logic.py` `entity_summary`)
+- [x] Top-destinations-by-outbound-bytes table (token-based HTML table so it flips with the theme; the large explorer keeps the native sortable grid)
+- [x] QUIC long-header metadata in the PCAP/pcapng adapter (UDP/443 fixed-form bit, version, packet type, DCID length → normalized `quic_version`/`quic_packet_type`/`quic_dcid_len` + `quic-v<version>-dcid<n>` fingerprint feeding the TLS-metadata detector); Initial decryption and payload retention explicitly out of scope
+- [x] Tests: light-token contract (`tests/test_theme.py`), entity summary/top destinations (`tests/test_dashboard_logic.py`), QUIC metadata-only parsing (`tests/test_adapters.py`); full suite green and both modes screenshot-verified
+- [x] `docs/PROBLEM_STATEMENT.md` mapping every requirement (threats a–f, constraints a–e) to the implementing module, dashboard surface, and test evidence
+
+### I. Remaining builds toward the full problem statement (in order)
+- [ ] JA4-style fingerprint and JA3S/server-side correlation for TLS metadata (currently JA3-style client fingerprint only); keep metadata-only
+- [ ] QUIC short-header flow labelling heuristics (packet-size/timing sequences on UDP/443 flows without long headers) — needs false-positive evaluation on real captures first
+- [x] Wire-format real-network path validated end to end: `scripts/make_wire_capture.py` generates `data/wire_demo.pcap` (genuine Ethernet/IP/TCP/UDP bytes: DNS, TLS ClientHello/JA3+SNI, QUIC Initial, SYN flood, beacon, outbound burst); CLI auto-detect replay emits 8 alerts, `scripts/validate_data.py --strict` is clean (71/71 valid, 0 parse errors), and the on-disk ML bundle scores its exported snapshots (`tests/test_ml_simulation.py`)
+- [ ] Field-capture pass on the target host: capture/inject a representative mirrored-link Zeek/NetFlow + pcapng set, run `scripts/validate_data.py --strict`, record coverage/missingness, and publish measured (not synthetic) throughput on that machine
+- [x] Shipped trained ML bundle in `models_bundle/` (per-class logistic artifacts + manifest + evaluation report, `production_accuracy_claim: false`), loaded and scored from the AI / ML Lab tab; `docs/MODEL.md` documents where the model lives and how to retrain it
+- [x] Live spool dashboard: passive-snapshot auto-refresh toggle polls the local spool file signature (path + size + mtime via `passive_file_signature`) every 2/5/10s and rebuilds read-only when a diode drop changes — never a socket
+- [ ] Dashboard polish at narrow widths: Streamlit column layouts (safety cards, detail metrics) squeeze below ~1100px — move long-value metric rows to wrapping custom HTML
+- [ ] Alert-schema audit against `docs/PROBLEM_STATEMENT.md` expected fields (timestamp, flow_id, threat_class, confidence, evidence) plus TAD provenance fields, with a golden-file regression test
+- [ ] Optional: persist light/dark preference per user via query-param/state file so a refresh keeps the chosen mode (currently session-scoped)

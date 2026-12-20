@@ -16,6 +16,16 @@ PCAP_MAGIC = {
     b"\xa1\xb2\x3c\x4d": (">", True),
 }
 
+PCAPNG_MAGIC = b"\x0a\x0d\x0d\x0a"
+PCAPNG_BOM_BE = b"\x1a\x2b\x3c\x4d"
+PCAPNG_BOM_LE = b"\x4d\x3c\x2b\x1a"
+PCAPNG_BLOCK_INTERFACE = 1
+PCAPNG_BLOCK_PACKET = 2
+PCAPNG_BLOCK_SIMPLE_PACKET = 3
+PCAPNG_BLOCK_ENHANCED_PACKET = 6
+PCAPNG_OPT_IF_TSRESOL = 9
+PCAPNG_OPT_IF_TSOFFSET = 14
+
 DNS_TYPES = {
     1: "A", 2: "NS", 5: "CNAME", 6: "SOA", 12: "PTR", 15: "MX",
     16: "TXT", 28: "AAAA", 33: "SRV", 65: "HTTPS", 255: "ANY",
@@ -163,6 +173,40 @@ def _parse_tls_client_hello(payload: bytes) -> dict[str, Any] | None:
     return None
 
 
+QUIC_PACKET_TYPES = {0: "initial", 1: "0rtt", 2: "handshake", 3: "retry"}
+
+
+def _parse_quic_long_header(payload: bytes) -> dict[str, Any] | None:
+    """Extract QUIC long-header metadata without decrypting any packet.
+
+    Only the fixed-form bit, version, packet type, and connection-ID lengths
+    are read. Initial-packet crypto (keys derived from the DCID) is never
+    performed and payload bytes are discarded, mirroring the TLS rule.
+    """
+    if len(payload) < 6 or not (payload[0] & 0x80):
+        return None
+    version = struct.unpack("!I", payload[1:5])[0]
+    dcid_len = payload[5]
+    if version == 0:
+        return {
+            "tls_fingerprint": f"quic-vneg-dcid{dcid_len}",
+            "tls_version": "QUIC",
+            "quic_version": "0",
+            "quic_packet_type": "version_negotiation",
+            "quic_dcid_len": dcid_len,
+        }
+    if len(payload) < 6 + dcid_len + 1:
+        return None
+    packet_type = QUIC_PACKET_TYPES.get((payload[0] >> 4) & 0x03, "unknown")
+    return {
+        "tls_fingerprint": f"quic-v{version}-dcid{dcid_len}",
+        "tls_version": f"QUICv{version}" if version < 10 else f"QUIC 0x{version:08x}",
+        "quic_version": str(version),
+        "quic_packet_type": packet_type,
+        "quic_dcid_len": dcid_len,
+    }
+
+
 def _parse_transport(protocol: int, payload: bytes) -> dict[str, Any]:
     result: dict[str, Any] = {
         "src_port": None, "dst_port": None, "tcp_flags": None,
@@ -292,15 +336,52 @@ def _parse_frame(frame: bytes, linktype: int) -> dict[str, Any] | None:
         tls_info = _parse_tls_client_hello(app_payload)
         if tls_info:
             event.update(tls_info)
+    elif (
+        transport["transport_protocol"] == "UDP"
+        and app_payload
+        and (dst_port == 443 or src_port == 443)
+    ):
+        quic_info = _parse_quic_long_header(app_payload)
+        if quic_info:
+            event.update(quic_info)
+            event["event_type"] = "quic"
     return event
 
 
-class PCAPAdapter(InputAdapter):
-    """Passive classic-PCAP metadata adapter.
+def _pcapng_options(data: bytes, endian: str) -> dict[int, list[bytes]]:
+    """Parse padded pcapng option tuples until opt_endofopt (code 0)."""
+    options: dict[int, list[bytes]] = {}
+    offset = 0
+    while offset + 4 <= len(data):
+        code, length = struct.unpack(endian + "HH", data[offset:offset + 4])
+        offset += 4
+        if code == 0:
+            break
+        if offset + length > len(data):
+            break
+        value = data[offset:offset + length]
+        offset += length + ((-length) % 4)
+        options.setdefault(code, []).append(value)
+    return options
 
-    Parses Ethernet/raw-IP/Linux-cooked frames, IPv4/IPv6, TCP/UDP headers,
-    DNS question metadata, and TLS ClientHello handshake metadata for a
-    JA3-style fingerprint. It never decrypts payloads or opens sockets.
+
+def _pcapng_timestamp_resolution(value: bytes) -> float:
+    if not value:
+        return 1e-6
+    raw = value[0]
+    if raw & 0x80:
+        return 2.0 ** -(raw & 0x7F)
+    return 10.0 ** -raw
+
+
+class PCAPAdapter(InputAdapter):
+    """Passive classic-PCAP and pcapng metadata adapter.
+
+    Parses classic PCAP and Wireshark-style pcapng (Section Header,
+    Interface Description, Enhanced/Simple/obsolete Packet blocks) with
+    Ethernet/raw-IP/Linux-cooked frames, IPv4/IPv6, TCP/UDP headers, DNS
+    question metadata, and TLS ClientHello metadata for a JA3-style
+    fingerprint. It never decrypts payloads or opens sockets.
     """
 
     mode = "replay"
@@ -311,17 +392,185 @@ class PCAPAdapter(InputAdapter):
         self.packets_read = 0
         self.events_emitted = 0
 
+    def _make_event(self, frame: bytes, linktype: int, seconds: float) -> dict[str, Any] | None:
+        self.packets_read += 1
+        self._packet_index = self.packets_read
+        try:
+            event = _parse_frame(frame, linktype)
+        except Exception:
+            event = None
+        if not event:
+            self.parse_errors += 1
+            return None
+        try:
+            timestamp = datetime.fromtimestamp(seconds, tz=timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%S.%f"
+            )[:-3] + "Z"
+        except (OverflowError, OSError, ValueError):
+            self.parse_errors += 1
+            return None
+        event["timestamp"] = timestamp
+        event["flow_id"] = f"pcap-{self.packets_read:06d}"
+        event["source_id"] = self.source_id
+        self.events_emitted += 1
+        return event
+
+    def _iter_pcapng_events(self, handle) -> Iterator[dict[str, Any]]:
+        handle.seek(0)
+        endian: str | None = None
+        interfaces: list[dict[str, Any]] = []
+        last_seconds = 0.0
+        while True:
+            header = handle.read(8)
+            if not header:
+                break
+            if len(header) < 8:
+                self.parse_errors += 1
+                break
+            if header[:4] == PCAPNG_MAGIC:
+                bom = handle.read(4)
+                if len(bom) < 4:
+                    self.parse_errors += 1
+                    break
+                if bom == PCAPNG_BOM_BE:
+                    endian = ">"
+                elif bom == PCAPNG_BOM_LE:
+                    endian = "<"
+                else:
+                    raise AdapterError("invalid pcapng byte-order magic")
+                total_length = struct.unpack(endian + "I", header[4:8])[0]
+                if total_length < 28:
+                    self.parse_errors += 1
+                    break
+                remaining = total_length - 12
+                body = handle.read(remaining)
+                if len(body) < remaining:
+                    self.parse_errors += 1
+                    break
+                interfaces = []
+                continue
+
+            if endian is None:
+                raise AdapterError("pcapng file is missing a Section Header Block")
+            block_type, total_length = struct.unpack(endian + "II", header)
+            if total_length < 12 or total_length % 4 != 0:
+                self.parse_errors += 1
+                break
+            body = handle.read(total_length - 8)
+            if len(body) < total_length - 8:
+                self.parse_errors += 1
+                break
+            if len(body) < 4:
+                self.parse_errors += 1
+                break
+            trailing = struct.unpack(endian + "I", body[-4:])[0]
+            if trailing != total_length:
+                self.parse_errors += 1
+                continue
+            payload = body[:-4]
+
+            if block_type == PCAPNG_BLOCK_INTERFACE:
+                if len(payload) < 8:
+                    self.parse_errors += 1
+                    continue
+                linktype, _reserved, _snaplen = struct.unpack(
+                    endian + "HHI", payload[:8]
+                )
+                options = _pcapng_options(payload[8:], endian)
+                tsresol = 1e-6
+                tsoffset = 0.0
+                if PCAPNG_OPT_IF_TSRESOL in options and options[PCAPNG_OPT_IF_TSRESOL]:
+                    tsresol = _pcapng_timestamp_resolution(
+                        options[PCAPNG_OPT_IF_TSRESOL][0]
+                    )
+                if (
+                    PCAPNG_OPT_IF_TSOFFSET in options
+                    and len(options[PCAPNG_OPT_IF_TSOFFSET][0]) >= 8
+                ):
+                    tsoffset = float(
+                        struct.unpack(
+                            endian + "q",
+                            options[PCAPNG_OPT_IF_TSOFFSET][0][:8],
+                        )[0]
+                    )
+                interfaces.append({
+                    "linktype": linktype,
+                    "tsresol": tsresol,
+                    "tsoffset": tsoffset,
+                })
+                continue
+
+            if block_type == PCAPNG_BLOCK_ENHANCED_PACKET:
+                if len(payload) < 20:
+                    self.parse_errors += 1
+                    continue
+                iface_id, ts_high, ts_low, cap_len, _orig_len = struct.unpack(
+                    endian + "IIIII", payload[:20]
+                )
+                if iface_id >= len(interfaces) or cap_len > len(payload) - 20:
+                    self.parse_errors += 1
+                    continue
+                frame = payload[20:20 + cap_len]
+                iface = interfaces[iface_id]
+                seconds = (
+                    ((ts_high << 32) | ts_low) * iface["tsresol"]
+                    + iface["tsoffset"]
+                )
+                last_seconds = seconds
+                event = self._make_event(frame, iface["linktype"], seconds)
+                if event:
+                    yield event
+                continue
+
+            if block_type == PCAPNG_BLOCK_PACKET:
+                if len(payload) < 20:
+                    self.parse_errors += 1
+                    continue
+                iface_id, _drops, ts_high, ts_low, cap_len, _orig_len = struct.unpack(
+                    endian + "HHIIII", payload[:20]
+                )
+                if iface_id >= len(interfaces) or cap_len > len(payload) - 20:
+                    self.parse_errors += 1
+                    continue
+                frame = payload[20:20 + cap_len]
+                iface = interfaces[iface_id]
+                seconds = (
+                    ((ts_high << 32) | ts_low) * iface["tsresol"]
+                    + iface["tsoffset"]
+                )
+                last_seconds = seconds
+                event = self._make_event(frame, iface["linktype"], seconds)
+                if event:
+                    yield event
+                continue
+
+            if block_type == PCAPNG_BLOCK_SIMPLE_PACKET:
+                if len(payload) < 4 or not interfaces:
+                    self.parse_errors += 1
+                    continue
+                original_length = struct.unpack(endian + "I", payload[:4])[0]
+                frame = payload[4:4 + min(original_length, len(payload) - 4)]
+                event = self._make_event(
+                    frame, interfaces[0]["linktype"], last_seconds
+                )
+                if event:
+                    yield event
+                continue
+            # Unknown pcapng blocks are skipped safely by total length.
+
     def iter_events(self) -> Iterator[dict[str, Any]]:
         if not self.path.exists():
             raise AdapterError(f"PCAP file does not exist: {self.path}")
         with self.path.open("rb") as handle:
-            header = handle.read(24)
+            prefix = handle.read(4)
+            if prefix == PCAPNG_MAGIC:
+                yield from self._iter_pcapng_events(handle)
+                return
+            header = prefix + handle.read(20)
             if len(header) < 24:
                 raise AdapterError("truncated PCAP global header")
             magic = header[:4]
             if magic not in PCAP_MAGIC:
-                if magic == b"\x0a\x0d\x0d\x0a":
-                    raise AdapterError("pcapng is not supported; convert to classic PCAP or supply normalized metadata")
                 raise AdapterError(f"unrecognized PCAP magic: {magic!r}")
             endian, nanosecond = PCAP_MAGIC[magic]
             version_major, version_minor, _zone, _sigfigs, _snaplen, network = struct.unpack(
@@ -341,19 +590,9 @@ class PCAPAdapter(InputAdapter):
                 if len(frame) < incl_len:
                     self.parse_errors += 1
                     break
-                self.packets_read += 1
-                self._packet_index = self.packets_read
-                try:
-                    event = _parse_frame(frame, network)
-                except Exception:
-                    event = None
-                if not event:
-                    self.parse_errors += 1
-                    continue
-                seconds = ts_sec + (ts_frac / 1_000_000_000 if nanosecond else ts_frac / 1_000_000)
-                timestamp = datetime.fromtimestamp(seconds, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-                event["timestamp"] = timestamp
-                event["flow_id"] = f"pcap-{self.packets_read:06d}"
-                event["source_id"] = self.source_id
-                self.events_emitted += 1
-                yield event
+                seconds = ts_sec + (
+                    ts_frac / 1_000_000_000 if nanosecond else ts_frac / 1_000_000
+                )
+                event = self._make_event(frame, network, seconds)
+                if event:
+                    yield event

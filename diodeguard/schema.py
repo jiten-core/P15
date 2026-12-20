@@ -115,6 +115,9 @@ class NormalizedEvent:
     tls_version: str | None = None
     tls_sni: str | None = None
     tls_fingerprint_rare: bool | None = None
+    quic_version: str | None = None
+    quic_packet_type: str | None = None
+    quic_dcid_len: int | None = None
     tcp_flags: str | None = None
     syn: bool | None = None
     connection_outcome: str | None = None
@@ -222,6 +225,9 @@ def normalize_event(raw: dict[str, Any], *, source_id: str | None = None) -> Nor
         tls_version=tls_version,
         tls_sni=_optional_text(raw, "tls_sni") or (tls_block.get("sni") if tls_block else None),
         tls_fingerprint_rare=rare,
+        quic_version=_optional_text(raw, "quic_version"),
+        quic_packet_type=_optional_text(raw, "quic_packet_type"),
+        quic_dcid_len=_optional_number(raw, "quic_dcid_len", integer=True),
         tcp_flags=tcp_flags,
         syn=syn,
         connection_outcome=_optional_text(raw, "connection_outcome"),
