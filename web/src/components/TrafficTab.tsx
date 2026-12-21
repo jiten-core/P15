@@ -50,7 +50,7 @@ export function TrafficTab() {
           placeholder="Wireshark-style filter: quic · tcp.dstport == 443 · dns.qry.name contains .evil"
           className="flex-1 bg-transparent mono text-[12px] outline-none min-w-[240px]"
         />
-        {['', 'quic', 'dns', 'tcp', 'tls'].map((chip) => (
+        {['', 'quic', 'dns', 'tls', 'syn'].map((chip) => (
           <button
             key={chip || 'all'}
             onClick={() => {
@@ -98,7 +98,17 @@ export function TrafficTab() {
                   <td className="py-1.5 pr-2 mono whitespace-nowrap">{p.dst_ip}:{p.dst_port ?? '-'}</td>
                   <td className="py-1.5 pr-2 mono text-right whitespace-nowrap">{p.bytes_out ?? 0}/{p.bytes_in ?? 0}</td>
                   <td className="py-1.5 mono truncate max-w-[180px]" style={{ color: 'var(--text-2)' }}>
-                    {p.query_name ? `DNS ${p.query_name}` : p.tls_ja4 ? `JA4 ${p.tls_ja4.slice(0, 12)}…` : p.tls_version || (p.alerts > 0 ? '[ALERT]' : 'flow metadata')}
+                    {p.query_name ? (
+                      <span className="inline-flex items-center gap-1"><Tag label="DNS" /> {p.query_name}</span>
+                    ) : p.tls_ja4 ? (
+                      <span className="inline-flex items-center gap-1"><Tag label={String(p.tls_version || '').toLowerCase().includes('quic') ? 'QUIC' : 'TLS'} /> JA4 {p.tls_ja4.slice(0, 12)}…</span>
+                    ) : p.tls_version ? (
+                      <span className="inline-flex items-center gap-1"><Tag label={p.tls_version.toLowerCase().includes('quic') ? 'QUIC' : 'TLS'} /> {p.tls_version}</span>
+                    ) : p.alerts > 0 ? (
+                      <span className="inline-flex items-center gap-1"><Tag label="ALERT" warn /> metadata alert</span>
+                    ) : (
+                      'flow metadata'
+                    )}
                   </td>
                 </tr>
               ))}
@@ -117,14 +127,29 @@ export function TrafficTab() {
             </span>
           </div>
           {selected ? (
-            <div className="grid grid-cols-2 gap-1.5 text-[11px] max-h-[320px] overflow-auto">
-              {Object.entries(kv).map(([k, v]) => (
-                <div key={k} className="px-2 py-1 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
-                  <div className="text-[9.5px] uppercase tracking-wider truncate" style={{ color: 'var(--text-3)' }}>{k}</div>
-                  <div className="mono truncate" title={String(v ?? '—')}>{String(v ?? '—')}</div>
+            <>
+              <div className="mono text-[10px] px-2 py-1 rounded flex items-center gap-1.5" style={{ background: 'var(--surface-2)', border: '1px solid var(--warn)', color: 'var(--warn)' }}>
+                PAYLOAD DISCARDED AT INGEST · NOT DECRYPTED
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 text-[11px] max-h-[260px] overflow-auto">
+                {Object.entries(kv).map(([k, v]) => (
+                  <div key={k} className="px-2 py-1 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+                    <div className="text-[9.5px] uppercase tracking-wider truncate" style={{ color: 'var(--text-3)' }}>{k}</div>
+                    <div className="mono truncate" title={String(v ?? '—')}>{String(v ?? '—')}</div>
+                  </div>
+                ))}
+              </div>
+              <div className="pt-1">
+                <div className="text-[10px] uppercase tracking-wider mb-1" style={{ color: 'var(--text-3)' }}>Stream Packet-Size Shape (Recent Flows)</div>
+                <div className="flex items-end gap-[2px] h-7 px-1 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+                  {(data?.packets || []).slice(0, 24).map((pkt, i) => {
+                    const b = Math.max(0, Number(pkt.bytes_out || 0) + Number(pkt.bytes_in || 0))
+                    const hPct = Math.min(100, Math.max(12, Math.log1p(b) * 8.5))
+                    return <div key={i} className="flex-1 rounded-t" style={{ height: `${hPct}%`, background: pkt.alerts > 0 ? 'var(--high)' : 'var(--chart-line)', opacity: pkt.alerts > 0 ? 0.95 : 0.65 }} />
+                  })}
                 </div>
-              ))}
-            </div>
+              </div>
+            </>
           ) : (
             <div className="text-[12px] py-10 text-center" style={{ color: 'var(--text-3)' }}>Select a packet row to inspect metadata.</div>
           )}
@@ -155,5 +180,20 @@ function MiniKpi({ label, value }: { label: string; value: string }) {
       <div className="text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>{label}</div>
       <div className="text-[15px] font-semibold mono mt-0.5 truncate">{value}</div>
     </div>
+  )
+}
+
+function Tag({ label, warn }: { label: string; warn?: boolean }) {
+  return (
+    <span
+      className="mono text-[9.5px] px-1 py-0 rounded"
+      style={{
+        border: `1px solid ${warn ? 'var(--high)' : 'var(--border-strong)'}`,
+        color: warn ? 'var(--high)' : 'var(--text)',
+        background: 'var(--surface-2)',
+      }}
+    >
+      {label}
+    </span>
   )
 }

@@ -468,6 +468,8 @@ class DiodeGuardAPIState:
                         )
                     elif not raw_hit and q_low == "tls":
                         raw_hit = bool(r.get("tls_version") or r.get("tls_fingerprint") or r.get("tls_ja4") or r.get("tls_ja3s"))
+                    elif not raw_hit and q_low == "syn":
+                        raw_hit = "syn" in str(r.get("tcp_flags") or "").lower() or r.get("syn") is True
                     if raw_hit:
                         filtered.append(r)
             else:
@@ -569,6 +571,7 @@ class DiodeGuardAPIState:
             "heavy_validation": ROOT / "var" / "reports" / "heavy_validation.json",
             "live_wifi_validation": ROOT / "var" / "reports" / "live_wifi_validation.json",
             "ablation": ROOT / "var" / "reports" / "ablation.json",
+            "full_test_matrix": ROOT / "var" / "reports" / "full_test_matrix.json",
         }
         for key, path in mapping.items():
             if path.is_file():

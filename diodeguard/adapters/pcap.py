@@ -332,6 +332,18 @@ def _parse_frame(frame: bytes, linktype: int) -> dict[str, Any] | None:
         while ethertype in (0x8100, 0x88A8) and len(frame) >= offset + 4:
             ethertype = struct.unpack("!H", frame[offset + 2:offset + 4])[0]
             offset += 4
+    elif linktype == 0:  # BSD / Windows Npcap Loopback (DLT_NULL, 4-byte AF family)
+        if len(frame) < 5:
+            return None
+        af_le = struct.unpack("<I", frame[:4])[0]
+        af_be = struct.unpack(">I", frame[:4])[0]
+        if af_le == 2 or af_be == 2:
+            ethertype = 0x0800
+        elif af_le in (10, 23, 24, 28, 30) or af_be in (10, 23, 24, 28, 30):
+            ethertype = 0x86DD
+        else:
+            return None
+        offset = 4
     elif linktype == 101:  # Raw IP
         if not frame:
             return None
