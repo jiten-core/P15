@@ -15,13 +15,45 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
 import time
 import webbrowser
 
-ROOT = Path(__file__).resolve().parents[1]
+
+def resolve_project_root() -> Path:
+    """Resolve the DiodeGuard repo root whether run as Python or frozen .exe."""
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        for candidate in (exe_dir, exe_dir.parent):
+            if (candidate / "dashboard" / "app.py").is_file() and (candidate / "scripts" / "run_worker.py").is_file():
+                return candidate
+        return exe_dir
+    return Path(__file__).resolve().parents[1]
+
+
+def resolve_python_executable(root: Path) -> str:
+    """Return a real Python interpreter path (never the frozen DiodeGuard.exe)."""
+    if not getattr(sys, "frozen", False):
+        return sys.executable
+    for candidate in (
+        root / ".venv" / "Scripts" / "python.exe",
+        root / ".venv" / "bin" / "python",
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    for name in ("python", "python3", "py"):
+        found = shutil.which(name)
+        if found:
+            return found
+    raise RuntimeError(
+        "Python 3.10+ not found. Run .\\install.ps1 first or install Python on PATH."
+    )
+
+
+ROOT = resolve_project_root()
 
 
 def detect_default_interface() -> str:
@@ -89,9 +121,38 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--dry-run", action="store_true", help="Print child commands without starting them")
     args = parser.parse_args(argv)
 
+    is_frozen = bool(getattr(sys, "frozen", False))
+    if is_frozen and not args.live_interface and not args.auto_interface:
+        args.auto_interface = True
+    if is_frozen and not args.open_browser and not args.dry_run:
+        args.open_browser = True
+
+    if not (ROOT / "dashboard" / "app.py").is_file():
+        msg = (
+            f"DiodeGuard project files not found near: {ROOT}\n"
+            "Place DiodeGuard.exe inside the extracted DiodeGuard folder (next to dashboard\\ and scripts\\)."
+        )
+        print(msg, file=sys.stderr)
+        if is_frozen and sys.stdin and sys.stdin.isatty():
+            input("Press Enter to close...")
+        raise SystemExit(2)
+
     cfg = ensure_runtime_dirs()
     token_path = ensure_health_token()
-    py = sys.executable
+    try:
+        py = resolve_python_executable(ROOT)
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        if is_frozen and sys.stdin and sys.stdin.isatty():
+            input("Press Enter to close...")
+        raise SystemExit(2)
+
+    log_path = ROOT / "var" / "logs" / "launcher.log"
+    with log_path.open("a", encoding="utf-8") as lf:
+        lf.write(
+            f"\n[{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}] "
+            f"frozen={is_frozen} root={ROOT} py={py} auto_iface={args.auto_interface} open_browser={args.open_browser}\n"
+        )
 
     chosen_iface = args.live_interface
     if not chosen_iface and args.auto_interface:

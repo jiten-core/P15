@@ -6,21 +6,24 @@
 
 Built by `scripts/build_real_bundle.py` with a **per-source chronological 70/30 temporal split** (zero random-row leakage). The dashboard automatically selects and runs this bundle silently on loaded traffic — no manual dropdown selection required.
 
-- **Training rows:** `8,880` total (`6,000` real **Stratosphere IoT-23** flows across 6 captures: `34-1`, `1-1`, `8-1`, `20-1`, `21-1`, `42-1` + `2,880` heavy wire-format PCAP corpus flows for DNS/DGA, TLS anomaly, and exfiltration).
-- **Class counts:** `benign: 3,600`, `ddos: 1,200`, `reconnaissance: 1,200`, `c2_beaconing: 1,200`, `dga_dns_tunnelling: 560`, `encrypted_session_anomaly: 560`, `data_exfiltration: 560`.
-- **Additional datasets downloaded locally (`var/datasets/`):** `tranco_top1m.csv.zip` (1M benign domains), `ctu13_s10_slice.binetflow` (60k flows).
-- **Macro summary:** PR-AUC **`0.923`**, F1 **`0.601`** (at default `0.50` threshold), FPR **`0.0055`**.
+- **Training rows:** `8,680` total:
+  - **`4,600`** real **Stratosphere IoT-23** flows across 6 captures (`34-1`, `1-1`, `8-1`, `20-1`, `21-1`, `42-1`)
+  - **`1,600`** real **CTU-13 Scenario 10** flows (`800` Rbot ICMP DDoS + `800` Normal university flows)
+  - **`2,480`** heavy wire-format PCAP corpus flows (`560` DGA/DNS, `560` TLS anomaly, `560` exfiltration, `800` benign)
+- **Additional datasets & intel cached locally (`var/datasets/`):** `tranco_top1m.csv.zip` (1M benign domains), `ctu13_s10_full.binetflow` (`179 MB`, `1,309,791` total flows), `abusech_ja3_fingerprints.csv` (`97` active malware JA3s), `abusech_ssl_ip_blacklist.csv`.
+- **Optional Kaggle drop-ins** (not auto-fetched without a Kaggle API key): place `CIC-DDoS2019` (`dhoogla/cicddos2019`), `CIC-IDS2017` (`chethuhn/network-intrusion-dataset`), or `UNSW-NB15` (`mrwellsdavid/unsw-nb15`) CSVs in `var/datasets/` and run `scripts/import_public_dataset.py`.
+- **Macro summary (`threshold=0.50`, no post-hoc threshold tuning):** F1 **`0.916`**, PR-AUC **`0.965`**, Precision **`0.943`**, Recall **`0.895`**, FPR **`0.0049`**.
 
 | Threat class | Source | Selected model | Precision | Recall | F1 (@0.5) | PR-AUC | FPR |
 |---|---|---|---:|---:|---:|---:|---:|
-| `ddos` | Real IoT-23 (Mirai 34-1) | `logistic` | 1.000 | 0.969 | **0.984** | 0.989 | 0.000 |
-| `c2_beaconing` | Real IoT-23 (6 captures) | `logistic` | 0.864 | 0.989 | **0.922** | 0.962 | 0.024 |
-| `reconnaissance` | Real IoT-23 (1-1, 34-1, 42-1) | `logistic` | 0.990 | 0.556 | **0.712** | 0.960 | 0.001 |
-| `data_exfiltration` | Heavy wire PCAP | `logistic` | 0.977 | 1.000 | **0.988** | 1.000 | 0.002 |
-| `dga_dns_tunnelling` | Heavy wire PCAP | `logistic` | 0.000 | 0.000 | 0.000* | **0.804** | 0.002 |
-| `encrypted_session_anomaly` | Heavy wire PCAP | `logistic` | 0.000 | 0.000 | 0.000* | **0.820** | 0.004 |
+| `ddos` | Real IoT-23 Mirai + CTU-13 S10 Rbot | `logistic` | 1.000 | 0.983 | **0.992** | 0.993 | 0.000 |
+| `reconnaissance` | Real IoT-23 (1-1, 34-1, 42-1) | `logistic` | 1.000 | 0.983 | **0.992** | 0.985 | 0.000 |
+| `c2_beaconing` | Real IoT-23 (6 captures) | `logistic` | 0.888 | 0.927 | **0.907** | 0.973 | 0.015 |
+| `dga_dns_tunnelling` | Heavy wire PCAP | `logistic` | 1.000 | 0.774 | **0.872** | 0.932 | 0.000 |
+| `encrypted_session_anomaly` | Heavy wire PCAP | `logistic` | 0.771 | 0.702 | **0.735** | 0.905 | 0.014 |
+| `data_exfiltration` | Heavy wire PCAP | `logistic` | 1.000 | 1.000 | **1.000** | 1.000 | 0.000 |
 
-*\*With 560 positives vs. 8,320 negatives, Platt-calibrated probabilities remain below the fixed `0.50` threshold even though ranking quality (`PR-AUC 0.80–0.82`) is strong. Deterministic rule detectors remain authoritative for all 6 classes.*
+*Deterministic rule detectors remain authoritative for all 6 classes. Heavy wire PCAP classes represent synthetic wire-format captures, not field malware traffic.*
 
 ---
 

@@ -30,6 +30,7 @@ INCLUDE_DIRS = [
     "diodeguard",
     "dashboard",
     "scripts",
+    "companion",
     "models_bundle",
     "data",
     "docs",
