@@ -219,9 +219,12 @@ def build_bundle(
                     heavy_by_class.setdefault(tc, []).append(rec)
 
     heavy_selected: list[dict] = []
+    heavy_has_attacks = any(tc != "benign" and rows for tc, rows in heavy_by_class.items())
     for tc, rows in heavy_by_class.items():
         if tc == "benign":
-            if "benign" in ingested_classes and len(ingested_real) >= benign_heavy:
+            # Always keep same-source benign rows when heavy_wire_corpus still supplies
+            # attack classes, preventing cross-source shortcut bias (fake F1 = 1.000).
+            if not heavy_has_attacks and "benign" in ingested_classes and len(ingested_real) >= benign_heavy:
                 continue
             heavy_selected.extend(_sample_even(rows, benign_heavy))
         else:

@@ -1,0 +1,114 @@
+"""Offline, metadata-only threat-intelligence & benign baseline lookups.
+
+Reads optional local snapshots compiled by ``scripts/build_ja3_intel.py`` and
+``scripts/build_tranco_baseline.py``. Zero network access, zero decryption,
+graceful no-op when files are absent.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_JA3_PATH = ROOT / "var" / "intel" / "ja3_blocklist.json"
+DEFAULT_TRANCO_PATH = ROOT / "var" / "datasets" / "tranco_ngram.json"
+
+_JA3_CACHE: tuple[Path, int, dict[str, dict[str, str]]] | None = None
+_TRANCO_CACHE: tuple[Path, int, dict[str, Any]] | None = None
+
+
+def lookup_ja3(fingerprint: str | None, path: Path = DEFAULT_JA3_PATH) -> dict[str, str] | None:
+    """Return malware intel entry for a known-bad JA3 MD5, or None."""
+    global _JA3_CACHE
+    if not fingerprint:
+        return None
+    fp = str(fingerprint).strip().lower()
+    if len(fp) != 32:
+        return None
+    if not path.is_file():
+        return None
+    mtime = path.stat().st_mtime_ns
+    if _JA3_CACHE is None or _JA3_CACHE[0] != path or _JA3_CACHE[1] != mtime:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            table = raw.get("ja3") if isinstance(raw, dict) else {}
+            _JA3_CACHE = (path, mtime, table if isinstance(table, dict) else {})
+        except (OSError, json.JSONDecodeError):
+            _JA3_CACHE = (path, mtime, {})
+    return _JA3_CACHE[2].get(fp)
+
+
+def _load_tranco(path: Path = DEFAULT_TRANCO_PATH) -> dict[str, Any]:
+    global _TRANCO_CACHE
+    if not path.is_file():
+        return {}
+    mtime = path.stat().st_mtime_ns
+    if _TRANCO_CACHE is None or _TRANCO_CACHE[0] != path or _TRANCO_CACHE[1] != mtime:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                allow_set = {str(d).lower().rstrip(".") for d in (raw.get("top_allowlist") or [])}
+                _TRANCO_CACHE = (
+                    path,
+                    mtime,
+                    {
+                        "allowlist": allow_set,
+                        "unigrams": raw.get("unigrams") or {},
+                        "bigrams": raw.get("bigrams") or {},
+                        "vocab_size": max(int(raw.get("vocab_size") or 39), 1),
+                    },
+                )
+            else:
+                _TRANCO_CACHE = (path, mtime, {})
+        except (OSError, json.JSONDecodeError):
+            _TRANCO_CACHE = (path, mtime, {})
+    return _TRANCO_CACHE[2]
+
+
+def _registrable_domain(name: str) -> str:
+    clean = str(name or "").strip().lower().rstrip(".")
+    parts = [p for p in clean.split(".") if p]
+    return ".".join(parts[-2:]) if len(parts) >= 2 else clean
+
+
+def is_tranco_allowlisted(domain: str | None, path: Path = DEFAULT_TRANCO_PATH) -> bool:
+    """Return True only when exact domain or registrable parent is in top allowlist."""
+    if not domain:
+        return False
+    data = _load_tranco(path)
+    allow: set[str] = data.get("allowlist") or set()
+    if not allow:
+        return False
+    clean = str(domain).strip().lower().rstrip(".")
+    if len(clean) > 40:
+        # Never allowlist long subdomain tunnels (e.g. <encoded>.google.com).
+        return False
+    return clean in allow or _registrable_domain(clean) in allow
+
+
+def tranco_bigram_perplexity(domain: str | None, path: Path = DEFAULT_TRANCO_PATH) -> float | None:
+    """Compute add-1 smoothed char-bigram perplexity against Tranco Top-100k."""
+    if not domain:
+        return None
+    data = _load_tranco(path)
+    bigrams: dict[str, int] = data.get("bigrams") or {}
+    unigrams: dict[str, int] = data.get("unigrams") or {}
+    if not bigrams or not unigrams:
+        return None
+    vocab_size = int(data.get("vocab_size") or 39)
+    reg = _registrable_domain(domain)
+    sld = reg.split(".", 1)[0] if reg else ""
+    if len(sld) < 3:
+        return None
+    padded = f"^{sld}$"
+    total_log = 0.0
+    steps = max(len(padded) - 1, 1)
+    for a, b in zip(padded, padded[1:]):
+        bi_cnt = int(bigrams.get(a + b, 0))
+        uni_cnt = int(unigrams.get(a, 0))
+        prob = (bi_cnt + 1.0) / (uni_cnt + vocab_size)
+        total_log += math.log2(prob)
+    return round(2.0 ** (-total_log / steps), 3)

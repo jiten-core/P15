@@ -101,31 +101,50 @@ def _import_unsw_nb15(path: Path, max_rows: int) -> list[dict[str, Any]]:
     return records
 
 
+PROTO_NUM_MAP = {"6": "TCP", "17": "UDP", "1": "ICMP", "0": "HOPOPT"}
+
+
+def _parse_cic_timestamp(raw: str | None, fallback_epoch: float) -> str:
+    text = str(raw or "").strip()
+    if text:
+        for fmt in ("%d/%m/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%m/%d/%Y %H:%M"):
+            try:
+                dt = datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
+                return dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            except ValueError:
+                continue
+    return _iso(fallback_epoch)
+
+
 def _import_cic_ids(path: Path, max_rows: int) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
         reader = csv.DictReader(handle)
         for idx, raw_row in enumerate(reader):
-            if max_rows and idx >= max_rows:
+            if max_rows and len(records) >= max_rows:
                 break
             row = {str(k).strip(): v for k, v in raw_row.items() if k is not None}
-            raw_label = row.get("Label") or row.get("label")
+            raw_label = str(row.get("Label") or row.get("label") or "").strip()
+            if raw_label.lower() in ("label", ""):
+                continue  # skip repeated header rows common in CSE-CIC-IDS2018 CSVs
             label_int, threat_class = map_attack_label(raw_label)
-            fwd_pkts = _int(row.get("Total Fwd Packets")) or 0
-            bwd_pkts = _int(row.get("Total Backward Packets")) or 0
+            fwd_pkts = _int(row.get("Total Fwd Packets") or row.get("Tot Fwd Pkts")) or 0
+            bwd_pkts = _int(row.get("Total Backward Packets") or row.get("Tot Bwd Pkts")) or 0
             dur_us = _num(row.get("Flow Duration"))
-            syn_cnt = _int(row.get("SYN Flag Count")) or 0
+            syn_cnt = _int(row.get("SYN Flag Count") or row.get("SYN Flag Cnt")) or 0
+            raw_proto = str(row.get("Protocol") or "TCP").strip()
+            proto = PROTO_NUM_MAP.get(raw_proto, raw_proto.upper() or "TCP")
             records.append({
-                "timestamp": _iso(BASE_EPOCH + idx * 0.2),
+                "timestamp": _parse_cic_timestamp(row.get("Timestamp"), BASE_EPOCH + idx * 0.2),
                 "flow_id": f"cic-{idx + 1}",
-                "src_ip": row.get("Source IP") or f"198.51.100.{(idx % 200) + 1}",
-                "dst_ip": row.get("Destination IP") or f"203.0.113.{(idx % 100) + 1}",
-                "src_port": _int(row.get("Source Port")),
-                "dst_port": _int(row.get("Destination Port")),
-                "protocol": str(row.get("Protocol") or "TCP").upper(),
+                "src_ip": row.get("Source IP") or row.get("Src IP") or None,
+                "dst_ip": row.get("Destination IP") or row.get("Dst IP") or None,
+                "src_port": _int(row.get("Source Port") or row.get("Src Port")),
+                "dst_port": _int(row.get("Destination Port") or row.get("Dst Port")),
+                "protocol": proto,
                 "packets": fwd_pkts + bwd_pkts if (fwd_pkts or bwd_pkts) else None,
-                "bytes_out": _num(row.get("Total Length of Fwd Packets")),
-                "bytes_in": _num(row.get("Total Length of Bwd Packets")),
+                "bytes_out": _num(row.get("Total Length of Fwd Packets") or row.get("TotLen Fwd Pkts")),
+                "bytes_in": _num(row.get("Total Length of Bwd Packets") or row.get("TotLen Bwd Pkts")),
                 "duration_ms": round(dur_us / 1000.0, 3) if dur_us is not None else None,
                 "syn": syn_cnt > 0,
                 "tcp_flags": "SYN" if syn_cnt > 0 else None,
@@ -133,7 +152,7 @@ def _import_cic_ids(path: Path, max_rows: int) -> list[dict[str, Any]]:
                 "event_type": "flow",
                 "label": label_int,
                 "threat_class": threat_class,
-                "source_dataset": "CIC-IDS",
+                "source_dataset": "CSE-CIC-IDS2018" if "Tot Fwd Pkts" in row else "CIC-IDS2017",
                 "raw_label": raw_label,
             })
     return records

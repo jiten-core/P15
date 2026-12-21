@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .intel import is_tranco_allowlisted, lookup_ja3, tranco_bigram_perplexity
 from .schema import Alert, CONFIDENCE_SEMANTICS, format_epoch, make_deduplication_key
 
 MODEL_VERSION = "heuristics-v0.1"
@@ -219,21 +220,37 @@ class DNSAnomalyDetector(Detector):
         ngram_rarity = f.get("dns_ngram_rarity")
         if length is None or entropy is None:
             return None
-        suspicious_legacy = length >= 45 or entropy >= 3.7
+        query_name = _get(event, "query_name")
+        tranco_ppl = tranco_bigram_perplexity(query_name)
+        allowlisted = is_tranco_allowlisted(query_name)
+        # Math + baseline fusion: never flag short benign Tranco Top-5k domains on entropy alone,
+        # and boost detection when Tranco bigram perplexity confirms non-English/DGA structure.
+        suspicious_legacy = (length >= 45) or (entropy >= 3.7 and not allowlisted)
         suspicious_ngram = length >= 30 and entropy >= 3.3 and (ngram_rarity or 0.0) >= 0.85
-        if not (suspicious_legacy or suspicious_ngram):
+        suspicious_tranco = (
+            not allowlisted
+            and tranco_ppl is not None
+            and tranco_ppl >= 22.0
+            and entropy >= 3.2
+            and length >= 16
+        )
+        if not (suspicious_legacy or suspicious_ngram or suspicious_tranco):
             return None
         score = 0.78
         if length >= 45 and entropy >= 3.7:
             score += 0.05
         if (ngram_rarity or 0.0) >= 0.9:
             score += 0.03
+        if suspicious_tranco:
+            score += 0.04
         evidence = {
             "dns_query_length": length,
             "dns_query_entropy": entropy,
             "dns_max_label_length": f.get("dns_max_label_length"),
             "dns_label_count": f.get("dns_label_count"),
             "dns_ngram_rarity": ngram_rarity,
+            "dns_tranco_perplexity": tranco_ppl,
+            "dns_tranco_allowlisted": allowlisted,
             "dns_unique_subdomains": f.get("dns_unique_subdomains"),
             "dns_record_type_mix": f.get("dns_record_type_mix"),
             "dns_queries_per_minute": f.get("dns_queries_per_minute"),
@@ -263,6 +280,7 @@ class EncryptedSessionDetector(Detector):
         ja3s = _get(event, "tls_ja3s") or f.get("tls_ja3s")
         if not fingerprint and not ja3s:
             return None
+        ja3_hit = lookup_ja3(_get(event, "tls_fingerprint"))
         explicit_rare = _get(event, "tls_fingerprint_rare") is True
         first_seen = bool(f.get("tls_fingerprint_first_seen")) or bool(f.get("tls_ja3s_first_seen"))
         pair_novel = bool(f.get("tls_client_server_pair_novel"))
@@ -275,6 +293,8 @@ class EncryptedSessionDetector(Detector):
         packet_size_cv = size_summary.get("packet_size_cv")
         size_anomaly = packet_size_cv is not None and packet_size_cv >= 1.0
         signals = []
+        if ja3_hit is not None:
+            signals.append(f"known_bad_ja3:{ja3_hit.get('reason', 'malware')}")
         if explicit_rare or first_seen:
             signals.append("fingerprint_novelty")
         if pair_novel:
@@ -285,18 +305,19 @@ class EncryptedSessionDetector(Detector):
             signals.append("timing_regularity")
         if size_anomaly:
             signals.append("packet_size_variability")
-        if not explicit_rare and len(signals) < 3:
+        if ja3_hit is None and not explicit_rare and len(signals) < 3:
             return None
         prevalence = f.get("tls_fingerprint_prevalence")
         if prevalence is None:
             prevalence = f.get("tls_ja3s_prevalence")
-        score = 0.78 if not explicit_rare else 0.68
+        score = 0.93 if ja3_hit is not None else (0.78 if not explicit_rare else 0.68)
         if explicit_rare and len(signals) >= 2:
             score += 0.05
         evidence = {
             "tls_fingerprint": fingerprint or ja3s,
             "tls_ja4": ja4,
             "tls_ja3s": ja3s,
+            "tls_ja3_intel_hit": ja3_hit,
             "tls_correlated_client_fp": f.get("tls_correlated_client_fp"),
             "tls_client_server_pair_novel": f.get("tls_client_server_pair_novel"),
             "tls_version": _get(event, "tls_version") or f.get("tls_version"),
@@ -310,15 +331,19 @@ class EncryptedSessionDetector(Detector):
             "metadata_only": True,
             "payload_decrypted": False,
         }
+        explanation = (
+            f"TLS ClientHello JA3 matches offline abuse.ch SSLBL intel ({ja3_hit.get('reason', 'malware')}). "
+            "Metadata-only match; no payload was decrypted."
+            if ja3_hit is not None
+            else "TLS/QUIC metadata fingerprint is rare or novel and correlates with destination "
+            "novelty or traffic-shape anomalies. This is a metadata risk indicator, not a "
+            "malware verdict; no payload was decrypted."
+        )
         return self._detect(
             confidence=score,
-            severity="medium" if explicit_rare else "high",
+            severity="critical" if ja3_hit is not None else ("medium" if explicit_rare else "high"),
             evidence=evidence,
-            explanation=(
-                "TLS/QUIC metadata fingerprint is rare or novel and correlates with destination "
-                "novelty or traffic-shape anomalies. This is a metadata risk indicator, not a "
-                "malware verdict; no payload was decrypted."
-            ),
+            explanation=explanation,
         )
 
 
