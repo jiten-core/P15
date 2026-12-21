@@ -89,3 +89,11 @@ In the dashboard sidebar choose **Upload Wireshark capture** (`.pcap`/`.pcapng`/
 - Clearly label traffic as synthetic and scores as heuristic; never fake benchmark numbers, accuracy, or production integrations. ML Lab simulation results are advisory-only and must be shown with their synthetic-simulation disclosure.
 - Dashboard source controls are local files only (demo fixture, local path, uploaded capture copy, configured passive snapshot, or alert JSONL); no live interface capture or outbound calls.
 - All roadmap demos are local-only: no probes, no blocking, no decryption, no outbound callbacks.
+
+## Winning 5-Minute Stage Air-Gap Move
+1. Turn **Airplane Mode / disconnect Wi-Fi** right in front of the judges (localhost stays active).
+2. Click **Load wire-network demo** → show all alerts, **MITRE ATT&CK pill**, **Export offline mitigation rule pack** (`nftables`/`iptables`/`Suricata`/`Windows Firewall`), and **Correlate alerts with passive Suricata eve.json**.
+3. Click **Load live spool (live_wifi.pcapng)** → prove **676 real Wi-Fi packets** run cleanly with **0 false-positive alerts**.
+4. Open **AI / ML Lab** → switch between `models_bundle/`, `var/corpus/models_bundle_heavy/`, and `var/datasets/models_bundle_iot23/` (**IoT-23 Mirai**: `ddos` F1 `0.9937`, `c2_beaconing` F1 `0.9674`).
+5. Open **Benchmark & Safety** → click **Verify hash chain** to prove forensic chain-of-custody integrity.
+6. See full 12-slide outline and Q&A sheet in `docs/PITCH_DECK.md`.

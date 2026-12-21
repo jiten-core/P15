@@ -107,3 +107,85 @@ def test_alert_schema_defaults_validate_and_reject_bad_values():
     assert alert_schema_errors(dict(alert, severity="urgent"))
     assert alert_schema_errors({k: v for k, v in alert.items() if k != "explanation"})
     assert alert_schema_errors(dict(alert, evidence_features=[]))
+
+
+def test_demo_flows_alert_schema_golden_regression():
+    from pathlib import Path
+    from diodeguard.adapters.jsonl import JSONLAdapter
+    from diodeguard.pipeline import StreamPipeline, run_adapter
+    from diodeguard.schema import THREAT_CLASSES
+
+    demo_path = Path(__file__).resolve().parents[1] / "data" / "demo_flows.jsonl"
+    pipeline = StreamPipeline()
+    alerts = list(run_adapter(JSONLAdapter(demo_path, source_id="demo-golden"), pipeline))
+
+    required_keys = {
+        "timestamp", "flow_id", "threat_class", "confidence", "severity",
+        "evidence_features", "model_version", "explanation",
+        "schema_version", "detector_id", "source_id", "first_seen", "last_seen",
+        "deduplication_key", "deduplication_status", "confidence_semantics",
+        "missing_fields", "src_ip", "dst_ip",
+    }
+    for alert in alerts:
+        validate_alert(alert)
+        assert required_keys.issubset(alert.keys())
+        assert "payload" not in alert
+        assert "payload" not in alert["evidence_features"]
+        if alert["threat_class"] in ("dga_dns_tunnelling", "encrypted_session_anomaly"):
+            assert alert["evidence_features"].get("metadata_only") is True
+        if alert["threat_class"] == "encrypted_session_anomaly":
+            assert alert["evidence_features"].get("payload_decrypted") is False
+
+    emitted_classes = {a["threat_class"] for a in alerts}
+    assert emitted_classes == set(THREAT_CLASSES)
+
+    golden_tuples = [(a["flow_id"], a["threat_class"], a["detector_id"], a["severity"]) for a in alerts]
+    assert len(golden_tuples) == 10
+    assert golden_tuples == [
+        ("ddos-030", "ddos", "ddos.rolling_window", "high"),
+        ("scan-1", "ddos", "ddos.rolling_window", "high"),
+        ("scan-16", "ddos", "ddos.rolling_window", "high"),
+        ("scan-20", "reconnaissance", "recon.scan_fanout", "medium"),
+        ("beacon-3", "c2_beaconing", "c2.beacon_periodicity", "medium"),
+        ("beacon-4", "c2_beaconing", "c2.beacon_periodicity", "medium"),
+        ("beacon-5", "c2_beaconing", "c2.beacon_periodicity", "medium"),
+        ("dns-anomaly-001", "dga_dns_tunnelling", "dns.entropy_ngram", "high"),
+        ("exfil-001", "encrypted_session_anomaly", "tls.metadata_rarity", "medium"),
+        ("exfil-001", "data_exfiltration", "exfil.directional_ratio", "high"),
+    ]
+
+
+def test_mitre_tags_and_forensic_hash_chain_verification(tmp_path):
+    from diodeguard.alerts import JSONLAlertSink, verify_alert_chain
+    from diodeguard.schema import MITRE_ATTACK
+
+    a1 = Alert(
+        timestamp="2026-12-20T10:00:00Z", flow_id="f-1", threat_class="ddos",
+        confidence=0.9, severity="high", evidence_features={"flows": 50},
+        model_version="h-v1", explanation="flood",
+    ).to_dict()
+    a2 = Alert(
+        timestamp="2026-12-20T10:00:05Z", flow_id="f-2", threat_class="c2_beaconing",
+        confidence=0.85, severity="high", evidence_features={"cv": 0.02},
+        model_version="h-v1", explanation="beacon",
+    ).to_dict()
+    assert a1["mitre_attack"] == MITRE_ATTACK["ddos"] == "T1498"
+    assert a2["mitre_attack"] == MITRE_ATTACK["c2_beaconing"] == "T1071"
+
+    log_path = tmp_path / "alerts_chained.jsonl"
+    with JSONLAlertSink(log_path) as sink:
+        sink.write(a1)
+    with JSONLAlertSink(log_path, append=True) as sink:
+        sink.write(a2)
+
+    ok_res = verify_alert_chain(log_path)
+    assert ok_res["ok"] is True
+    assert ok_res["records"] == 2
+    assert ok_res["tampered_at"] is None
+
+    # Tamper line 1 and confirm verification catches it
+    tampered = log_path.read_text(encoding="utf-8").replace("flood", "edited")
+    log_path.write_text(tampered, encoding="utf-8")
+    bad_res = verify_alert_chain(log_path)
+    assert bad_res["ok"] is False
+    assert bad_res["tampered_at"] == 1

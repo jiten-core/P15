@@ -21,7 +21,7 @@ from diodeguard.benchmark import run_benchmark
 from diodeguard.copilot import CopilotConfig, summarize_alert
 from diodeguard.models.bundle import ModelBundle
 from diodeguard.models.export import export_feature_records
-from diodeguard.models.simulation import run_ml_simulation, score_bundle_records
+from diodeguard.models.simulation import score_bundle_records
 from diodeguard.safety import safety_summary
 from diodeguard.schema import THREAT_CLASSES
 from dashboard.theme import (
@@ -88,6 +88,11 @@ SEVERITY_SYMBOLS = {
 # threat classes are monochrome so labels, not rainbow hues, carry meaning.
 # The sidebar light-mode toggle flips every token below on the same rerun:
 # session_state already holds the new value before this script re-executes.
+if "dg_light_mode" not in st.session_state:
+    try:
+        st.session_state["dg_light_mode"] = str(st.query_params.get("theme", "")).lower() == "light"
+    except Exception:
+        st.session_state["dg_light_mode"] = False
 LIGHT_MODE = bool(st.session_state.get("dg_light_mode", False))
 _PLOT = PLOT_TOKENS["light" if LIGHT_MODE else "dark"]
 SEVERITY_COLORS = LIGHT_SEVERITY_COLORS if LIGHT_MODE else DARK_SEVERITY_COLORS
@@ -126,8 +131,16 @@ def badge_html(value: object) -> str:
     return f'<span class="dg-badge sev-{key}">{esc(text)}</span>'
 
 
+def _short_ip(value: object) -> str:
+    text = str(value or "")
+    if len(text) <= 18 or ":" not in text:
+        return text
+    return f"{text[:9]}…{text[-6:]}"
+
+
 def style_figure(figure: go.Figure, *, height: int = 300) -> go.Figure:
     figure.update_layout(
+        template="plotly_white" if LIGHT_MODE else "plotly_dark",
         height=height,
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
@@ -251,6 +264,46 @@ def render_table(
     )
 
 
+def _sparkline_svg(points: list[float], kind: str = "area") -> str:
+    if not points:
+        return '<div class="dg-spark-empty">no series data</div>'
+    w, h = 220, 38
+    lo = 0.0
+    hi = max(max(points), 1e-6)
+    span = max(hi - lo, 1e-6)
+    n = len(points)
+    if kind == "bars":
+        gap = 2.0
+        bw = max(2.0, (w - gap * max(n - 1, 0)) / max(n, 1))
+        bars = []
+        for i, v in enumerate(points):
+            bh = max(2.0, (v - lo) / span * (h - 4))
+            x = i * (bw + gap)
+            y = h - bh
+            bars.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="1.5" fill="var(--dg-text)" opacity="0.82"/>')
+        return f'<svg class="dg-spark" viewBox="0 0 {w} {h}" preserveAspectRatio="none">{"".join(bars)}</svg>'
+    if kind == "dots":
+        dots = []
+        for i, v in enumerate(points):
+            x = (w / 2) if n == 1 else (i / (n - 1)) * (w - 8) + 4
+            y = h - 4 - ((v - lo) / span) * (h - 10)
+            dots.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="2.6" fill="var(--dg-text)" opacity="0.86"/>')
+        return f'<svg class="dg-spark" viewBox="0 0 {w} {h}" preserveAspectRatio="none">{"".join(dots)}</svg>'
+    coords = []
+    for i, v in enumerate(points):
+        x = (w / 2) if n == 1 else (i / (n - 1)) * w
+        y = h - 2 - ((v - lo) / span) * (h - 6)
+        coords.append(f"{x:.1f},{y:.1f}")
+    line_pts = " ".join(coords)
+    area_pts = f"0,{h} {line_pts} {w},{h}"
+    return (
+        f'<svg class="dg-spark" viewBox="0 0 {w} {h}" preserveAspectRatio="none">'
+        f'<polygon points="{area_pts}" fill="var(--dg-text)" opacity="0.12"/>'
+        f'<polyline points="{line_pts}" fill="none" stroke="var(--dg-text)" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>'
+        "</svg>"
+    )
+
+
 def render_kpi_grid(items: list[dict[str, object]]) -> None:
     cards = []
     for item in items:
@@ -260,10 +313,13 @@ def render_kpi_grid(items: list[dict[str, object]]) -> None:
         tone_cls = f'<span class="dg-dot {tone}"></span>' if tone in ("warn", "danger") else ""
         cards.append(
             '<div class="dg-kpi">'
-            f'<div class="dg-kpi-head">{icon(str(item.get("icon", "dot")), 14)}'
-            f'<span class="dg-kpi-label">{esc(item.get("label", ""))}</span></div>'
+            f'<div class="dg-kpi-row">'
+            f'<div class="dg-kpi-tile">{icon(str(item.get("icon", "dot")), 18)}</div>'
+            f'<div class="dg-kpi-body">'
+            f'<div class="dg-kpi-label">{esc(item.get("label", ""))}</div>'
             f'<div class="dg-kpi-value">{esc(item.get("value", "—"))}{suffix}</div>'
             f'<div class="dg-kpi-sub">{tone_cls}{esc(item.get("sub", ""))}</div>'
+            f'</div></div>'
             "</div>"
         )
     cols_cls = " cols-6" if len(items) == 6 else ""
@@ -328,7 +384,6 @@ for key, default in {
     "controller_signature": None,
     "running": False,
     "benchmark_report": None,
-    "ml_report": None,
     "disk_bundle": None,
     "disk_bundle_scoring": None,
     "copilot_result": None,
@@ -346,27 +401,12 @@ upload_info: dict | None = None
 
 # ------------------------------------------------------------------ sidebar: source
 with st.sidebar:
-    brand_cols = st.columns([3.4, 1])
-    with brand_cols[0]:
-        st.markdown(
-            f'<div class="dg-side-brand"><span class="dg-side-brand-mark">{icon("shield-check", 17)}</span>'
-            '<div><div class="dg-side-brand-name">DiodeGuard</div>'
-            '<div class="dg-side-brand-sub">Passive Console</div></div></div>',
-            unsafe_allow_html=True,
-        )
-    with brand_cols[1]:
-        if st.button(
-            "",
-            icon=":material/dark_mode:" if LIGHT_MODE else ":material/light_mode:",
-            key="btn_theme_toggle",
-            help=(
-                "Dark mode (click for light)" if LIGHT_MODE
-                else "Light mode (click for dark)"
-            ),
-            width="stretch",
-        ):
-            st.session_state["dg_light_mode"] = not LIGHT_MODE
-            st.rerun()
+    st.markdown(
+        f'<div class="dg-side-brand"><span class="dg-side-brand-mark">{icon("shield-check", 17)}</span>'
+        '<div><div class="dg-side-brand-name">DiodeGuard</div>'
+        '<div class="dg-side-brand-sub">Passive Console</div></div></div>',
+        unsafe_allow_html=True,
+    )
     if st.button(
         "Load wire-network demo",
         icon=":material/play_arrow:",
@@ -385,6 +425,59 @@ with st.sidebar:
         st.session_state["source_label_local"] = "wire-demo"
         st.session_state["dg_demo_finish"] = True
         st.rerun()
+
+    _spool_suffixes = {
+        ".pcap", ".pcapng", ".cap", ".jsonl", ".ndjson",
+        ".log", ".zeek", ".nf", ".netflow", ".nfv5", ".nfv9",
+        ".nfv10", ".ipfix", ".sflow", ".sf",
+    }
+    _spool_dir = ROOT / "var" / "spool"
+    _spool_candidates = (
+        sorted(
+            (p for p in _spool_dir.iterdir() if p.is_file() and p.suffix.lower() in _spool_suffixes),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if _spool_dir.is_dir()
+        else []
+    )
+    if _spool_candidates:
+        _latest_spool = _spool_candidates[0]
+        if st.button(
+            f"Load live spool ({_latest_spool.name})",
+            icon=":material/radar:",
+            key="btn_latest_spool",
+            width="stretch",
+            help=(
+                f"Loads the newest passive capture/export in var/spool/: {_latest_spool.name}. "
+                "Feed this folder using scripts/capture_spool.py or a data-diode mirror."
+            ),
+        ):
+            st.session_state["source_choice"] = SRC_LOCAL
+            st.session_state["local_path_input"] = str(_latest_spool)
+            st.session_state["local_format"] = "auto"
+            st.session_state["source_label_local"] = f"spool:{_latest_spool.stem}"
+            st.session_state["dg_demo_finish"] = True
+            st.rerun()
+
+    _corpus_pcap = ROOT / "var" / "corpus" / "heavy_labeled.pcap"
+    if _corpus_pcap.is_file():
+        if st.button(
+            "Load heavy labeled corpus",
+            icon=":material/dataset:",
+            key="btn_heavy_corpus",
+            width="stretch",
+            help=(
+                "Loads var/corpus/heavy_labeled.pcap (RFC 5737 wire-format heavy corpus "
+                "generated by scripts/make_heavy_corpus.py, capped at 5,000 events in the UI)."
+            ),
+        ):
+            st.session_state["source_choice"] = SRC_LOCAL
+            st.session_state["local_path_input"] = str(_corpus_pcap)
+            st.session_state["local_format"] = "auto"
+            st.session_state["source_label_local"] = "heavy-corpus"
+            st.session_state["dg_demo_finish"] = True
+            st.rerun()
     source_choice = st.radio(
         "Input source",
         SOURCE_OPTIONS,
@@ -409,11 +502,6 @@ with st.sidebar:
         replay_requested = True
         fixture_path_str = str(DEMO_PATH)
         replay_source_label = "synthetic-replay"
-        st.caption(
-            "Bundled 64-event simulated stream covering all six threat classes. "
-            "Format: normalized JSONL. For real traffic, use Local capture / export "
-            "or Upload Wireshark capture."
-        )
     elif source_choice == SRC_LOCAL:
         replay_requested = True
         st.session_state.setdefault("local_path_input", "data/demo_flows.jsonl")
@@ -461,10 +549,6 @@ with st.sidebar:
                 render_banner("warn", "alert-triangle", f"File not found: <code>{esc(path_text.strip())}</code>")
         else:
             render_banner("", "info", "Enter a local file path to load it.")
-        st.caption(
-            "Supported: `.pcapng` / `.pcap` / `.cap` (Wireshark), `.jsonl`, "
-            "`.zeek` / Zeek logs, `.nf` / NetFlow, `.ipfix`, `.sflow`."
-        )
     elif source_choice == SRC_UPLOAD:
         replay_requested = True
         uploaded = st.file_uploader(
@@ -509,27 +593,16 @@ with st.sidebar:
                 except OSError:
                     local_detected = "pcap"
                 st.caption(
-                    f"Staged {cached['filename']} · {cached['size_bytes']:,} bytes · "
-                    f"format {format_display_name(local_detected)}"
+                    f"`{cached['filename']}` · {cached['size_bytes']:,} B · "
+                    f"{format_display_name(local_detected)} · SHA-256 `{cached['sha256'][:12]}…`"
                 )
-                st.caption(
-                    f"Temp copy: `{cached['path']}` · SHA-256 `{cached['sha256'][:16]}...`"
-                )
-        else:
-            st.caption(
-                "Drop a Wireshark capture here to replay passive flow, DNS and "
-                "TLS ClientHello metadata without decrypting payload."
-            )
     elif source_choice == SRC_PASSIVE:
         passive_configured = os.environ.get("DIODEGUARD_PASSIVE_ADAPTER")
         if passive_configured and Path(passive_configured).exists():
             replay_source_label = st.text_input(
                 "Passive source label", value="passive-adapter", key="passive_source_label"
             )
-            st.caption(
-                f"Configured read-only local input: `{passive_configured}`. "
-                "Auto-detects JSONL, PCAP/pcapng, Zeek, NetFlow, IPFIX, or sFlow."
-            )
+            st.caption(f"Input: `{passive_configured}`")
         elif passive_configured:
             passive_missing = True
             render_banner(
@@ -541,23 +614,14 @@ with st.sidebar:
                 "", "info",
                 "Passive adapter mode is disabled until the local passive input is configured.",
             )
-            st.caption(
-                "Set `DIODEGUARD_PASSIVE_ADAPTER` to any supported passive local file "
-                "(for example a pcapng capture or Zeek log), then refresh the page."
-            )
             st.code(
                 '$env:DIODEGUARD_PASSIVE_ADAPTER = "C:\\captures\\mirror.pcapng"',
                 language=None,
-            )
-            st.caption(
-                "No sockets are opened by the dashboard; capture is produced by your "
-                "existing passive mirror or export tooling."
             )
     else:  # alert review
         alert_path_input = st.text_input(
             "Alert JSONL path", value="alerts.jsonl", key="alert_path_input"
         )
-        st.caption("Read-only offline alert review. No live network connection.")
 
     # Replay controls for local/demo/upload sources.
     controller: ReplayController | None = None
@@ -580,7 +644,6 @@ with st.sidebar:
             st.session_state.controller_signature = signature
             st.session_state.running = False
             st.session_state.benchmark_report = None
-            st.session_state.ml_report = None
             st.session_state.copilot_result = None
         controller = st.session_state.controller
         if st.session_state.pop("dg_demo_finish", False) and not controller.finished:
@@ -631,47 +694,41 @@ with st.sidebar:
             controller.reset()
             st.session_state.running = False
             st.session_state.benchmark_report = None
-            st.session_state.ml_report = None
             st.session_state.copilot_result = None
             st.rerun()
 
-        step_cols = st.columns(2)
-        if step_cols[0].button(
-            "Step 1 event",
-            icon=":material/skip_next:",
-            disabled=controller.finished or bool(controller.fixture_error) or total_events == 0,
-            key="btn_step",
-            width="stretch",
-        ):
-            st.session_state.running = False
-            controller.step(1)
-            st.rerun()
-        if step_cols[1].button(
-            "Finish replay",
-            icon=":material/fast_forward:",
-            disabled=controller.finished or bool(controller.fixture_error) or total_events == 0,
-            key="btn_finish",
-            width="stretch",
-        ):
-            st.session_state.running = False
-            controller.step(controller.total_events - controller.index)
-            st.rerun()
+        with st.expander("Advanced replay", expanded=False):
+            step_cols = st.columns(2)
+            if step_cols[0].button(
+                "Step 1 event",
+                icon=":material/skip_next:",
+                disabled=controller.finished or bool(controller.fixture_error) or total_events == 0,
+                key="btn_step",
+                width="stretch",
+            ):
+                st.session_state.running = False
+                controller.step(1)
+                st.rerun()
+            if step_cols[1].button(
+                "Finish replay",
+                icon=":material/fast_forward:",
+                disabled=controller.finished or bool(controller.fixture_error) or total_events == 0,
+                key="btn_finish",
+                width="stretch",
+            ):
+                st.session_state.running = False
+                controller.step(controller.total_events - controller.index)
+                st.rerun()
 
-        ctrl_cols = st.columns(2)
-        with ctrl_cols[0]:
-            speed = st.selectbox(
-                "Events / tick", [1, 2, 5, 20], index=2, key="replay_speed"
-            )
-        with ctrl_cols[1]:
-            tick_delay = st.slider(
-                "Tick (s)", 0.05, 1.0, 0.25, 0.05, key="replay_tick"
-            )
-        status_text = (
-            "running" if st.session_state.running
-            else "replay complete" if controller.finished and total_events
-            else "paused"
-        )
-        st.caption(f"Replay status: {status_text} · cap 5,000 events in dashboard")
+            ctrl_cols = st.columns(2)
+            with ctrl_cols[0]:
+                speed = st.selectbox(
+                    "Events / tick", [1, 2, 5, 20], index=2, key="replay_speed"
+                )
+            with ctrl_cols[1]:
+                tick_delay = st.slider(
+                    "Tick (s)", 0.05, 1.0, 0.25, 0.05, key="replay_tick"
+                )
 
     elif source_choice == SRC_PASSIVE and passive_configured and not passive_missing:
         st.divider()
@@ -714,7 +771,6 @@ with st.sidebar:
             st.session_state.live_controller = live_controller
             st.session_state.live_signature = live_signature
             st.session_state.benchmark_report = None
-            st.session_state.ml_report = None
             st.session_state.copilot_result = None
         live_controller = st.session_state.get("live_controller")
         if live_controller is not None:
@@ -820,10 +876,16 @@ with st.sidebar:
             st.session_state.pop(filter_key, None)
         st.rerun()
 
+    multi_sensor_only = st.toggle(
+        "Multi-sensor only",
+        value=False,
+        key="dg_multi_sensor_only",
+        help="Show only incidents confirmed by 2+ passive sensors (e.g. DG+S, DG+Z+S).",
+    )
     st.divider()
     st.markdown(
-        f'<div class="dg-side-note">{icon("lock", 15)}<div><strong>Read-only boundary</strong>'
-        "No probes, handshakes, decryption, blocking, or return channel.</div></div>",
+        '<div class="dg-side-footer"><b>0 sockets · 0 payloads stored</b><br>'
+        'Read-only enclave · no return path</div>',
         unsafe_allow_html=True,
     )
 
@@ -850,6 +912,39 @@ filtered_alerts = filter_alerts(
     query=search_query or None,
 )
 
+from dashboard.logic import (
+    read_real_sensor_status as _read_sensor_status,
+    sensor_badge as _sensor_badge,
+)
+from diodeguard.correlator import correlate_alerts as _correlate_top
+from diodeguard.policy import (
+    AllowlistPolicy as _AllowlistPolicy,
+    VALID_TRIAGE_LABELS as _VALID_TRIAGE_LABELS,
+    alert_feedback_key as _alert_feedback_key,
+    append_feedback as _append_feedback,
+    latest_feedback_map as _latest_feedback_map,
+)
+_allowlist_path = ROOT / "var" / "allowlist.json"
+_feedback_path = ROOT / "var" / "state" / "feedback.jsonl"
+_active_policy = _AllowlistPolicy.load(_allowlist_path)
+_feedback_map = _latest_feedback_map(_feedback_path)
+_allow_rule_count = (
+    len(_active_policy.cidrs)
+    + len(_active_policy.domains)
+    + len(_active_policy.ports)
+    + len(_active_policy.ja4s)
+)
+_tagged_all = _active_policy.apply_to_alerts(alerts) if alerts else []
+_muted_policy_count = sum(1 for a in _tagged_all if a.get("policy_status") == "suppressed_by_policy")
+
+_correlated_alerts = _correlate_top(alerts, [], window_seconds=60.0) if alerts else []
+if multi_sensor_only:
+    filtered_alerts = [
+        a for a in filtered_alerts
+        if int(a.get("tool_agreement_count") or 1) >= 2
+    ]
+_confirmed_total = sum(1 for a in filtered_alerts if int(a.get("tool_agreement_count") or 1) >= 2)
+
 class_count_map = class_counts(alerts)
 severity_count_map = severity_counts(alerts)
 high_critical = sum(
@@ -862,23 +957,43 @@ mode_label, mode_tone, mode_icon = MODE_META.get(ui_mode, MODE_META["empty"])
 mode_dot_cls = f"dg-mode-dot {mode_tone}".strip()
 if ui_mode == "replay" and st.session_state.running:
     mode_dot_cls += " live"
-st.markdown(
-    '<div class="dg-appbar">'
-    '<div class="dg-brand-text">'
-    f'<span class="dg-brand-icon">{icon("shield", 18)}</span>'
-    '<span class="dg-brand-name">DiodeGuard</span>'
-    '<span class="dg-brand-sep">/</span>'
-    '<span class="dg-brand-sub">Passive Threat Monitor</span>'
-    "</div>"
-    '<div class="dg-appbar-right">'
-    f'<span class="dg-mode"><span class="{mode_dot_cls}"></span>'
-    f'{icon(mode_icon, 14)}{esc(mode_label)}</span>'
-    f'<span class="dg-status-item">{icon("lock", 13)}Passive only</span>'
-    f'<span class="dg-status-item">{icon("eye-off", 13)}No decryption</span>'
-    f'<span class="dg-status-item">{icon("info", 13)}Heuristic scores</span>'
-    "</div></div>",
-    unsafe_allow_html=True,
+
+_real_sensors = _read_sensor_status(ROOT)
+_sensor_dots_html = "".join(
+    f'<span class="dg-sensor-item"><span class="dg-dot {esc(s["tone"])}"></span>'
+    f'{esc(s["label"])} <b>{esc(s["value"])}</b></span>'
+    for s in _real_sensors
 )
+_tb_left, _tb_right = st.columns([11.5, 0.7])
+with _tb_left:
+    st.markdown(
+        '<div class="dg-appbar">'
+        '<div class="dg-brand-text">'
+        f'<span class="dg-brand-icon">{icon("shield", 16)}</span>'
+        '<span class="dg-brand-name">DiodeGuard</span>'
+        f'<span class="dg-mode"><span class="{mode_dot_cls}"></span>{esc(mode_label)}</span>'
+        f'<span class="dg-sensor-strip">{_sensor_dots_html}</span>'
+        "</div>"
+        '<div class="dg-appbar-right">'
+        f'<span class="dg-badge">{icon("lock", 12)}PASSIVE · NO DECRYPT · READ-ONLY</span>'
+        "</div></div>",
+        unsafe_allow_html=True,
+    )
+with _tb_right:
+    if st.button(
+        "",
+        icon=":material/dark_mode:" if LIGHT_MODE else ":material/light_mode:",
+        key="btn_theme_toggle",
+        help="Switch to dark mode" if LIGHT_MODE else "Switch to light mode",
+        width="stretch",
+    ):
+        new_mode = not LIGHT_MODE
+        st.session_state["dg_light_mode"] = new_mode
+        try:
+            st.query_params["theme"] = "light" if new_mode else "dark"
+        except Exception:
+            pass
+        st.rerun()
 
 fmt_name = (
     format_display_name(active_controller.adapter_format)
@@ -1038,45 +1153,43 @@ if ui_mode in ("replay", "passive") and active_controller is not None:
         if class_count_map
         else None
     )
+    _ent_mbps = entity_summary(history)["represented_mbps"] if history else 0.0
+    _suppressed_cnt = int((metrics.get("deduplication") or {}).get("suppressed", 0))
+    _parse_errs = int(metrics.get("parse_errors", 0))
+    _dropped_ev = int(metrics.get("dropped_events", 0))
+    _bounded_ev = int((metrics.get("features") or {}).get("events", 0))
     render_kpi_grid(
         [
             {
                 "icon": "activity",
-                "label": "Events processed",
+                "label": "Throughput",
+                "value": f"{events_per_sec:,.0f} pkt/s",
+                "sub": f"{_ent_mbps:,.4f} Mbps observed",
+            },
+            {
+                "icon": "database",
+                "label": "Packets seen",
                 "value": f"{processed:,} / {total_events:,}",
-                "sub": f"{events_per_sec:,.1f} events/sec",
+                "sub": f"{_parse_errs:,} parse errors · {_dropped_ev:,} dropped",
             },
             {
                 "icon": "alert-triangle",
-                "label": "Alerts emitted",
+                "label": "Active alerts",
                 "value": f"{len(alerts):,}",
-                "sub": (
-                    f"{high_critical:,} high or critical · "
-                    f"{max(len(alerts) - high_critical, 0):,} medium or low"
-                ),
+                "sub": f"{_confirmed_total:,} multi-sensor · {_suppressed_cnt:,} suppressed",
                 "tone": "danger" if high_critical else "",
             },
             {
-                "icon": "layers",
-                "label": "Threat classes",
-                "value": f"{len(class_count_map)}",
-                "sub": (
-                    f"top: {top_class[0]} ({top_class[1]:,})"
-                    if top_class is not None
-                    else "none observed yet"
-                ),
+                "icon": "shield-check",
+                "label": "False-pos guard",
+                "value": "Allowlist ON" if _allow_rule_count else "Allowlist idle",
+                "sub": f"{_allow_rule_count} rule(s) · {_muted_policy_count} muted",
             },
             {
                 "icon": "clock",
-                "label": "Last processing latency",
+                "label": "Last latency",
                 "value": f"{last_ms:.2f} ms",
-                "sub": f"pending lag {pending:,} events",
-            },
-            {
-                "icon": "filter",
-                "label": "Visible after filters",
-                "value": f"{len(filtered_alerts):,} / {len(alerts):,}",
-                "sub": "sidebar filters apply across tabs",
+                "sub": f"bounded {_bounded_ev:,} ev · lag {pending:,}",
             },
         ]
     )
@@ -1140,6 +1253,47 @@ if (
         f"{len(alerts):,} alerts · {len(class_count_map)} threat classes observed.",
     )
 
+# ------------------------------------------------------------------ Auto-ML advisory cache
+_auto_ml_on = st.session_state.get("dg_auto_ml_badge", True)
+_auto_ml_bundle_dir = (
+    ROOT / "var" / "corpus" / "models_bundle_heavy"
+    if (ROOT / "var" / "corpus" / "models_bundle_heavy" / "bundle.json").is_file()
+    else (ROOT / "models_bundle" if (ROOT / "models_bundle" / "bundle.json").is_file() else None)
+)
+_auto_ml_by_flow: dict[str, dict] = {}
+_auto_ml_status = "off"
+if _auto_ml_on and _auto_ml_bundle_dir is not None and history:
+    _auto_ml_sig = (
+        str(_auto_ml_bundle_dir),
+        len(history),
+        str(history[-1].get("flow_id") if history else ""),
+        len(history) if len(history) <= 500 else 500,
+    )
+    _auto_ml_cache = st.session_state.get("_dg_auto_ml_cache")
+    if isinstance(_auto_ml_cache, dict) and _auto_ml_cache.get("sig") == _auto_ml_sig:
+        _auto_ml_by_flow = _auto_ml_cache["by_flow"]
+        _auto_ml_status = _auto_ml_cache["status"]
+    else:
+        try:
+            _auto_bundle = ModelBundle.load(_auto_ml_bundle_dir)
+            _sample_rows = list(history)[:500]
+            _auto_res = score_bundle_records(_auto_bundle, _sample_rows)
+            for _pred in _auto_res.get("predictions") or []:
+                _fid = _pred.get("flow_id")
+                if _fid:
+                    _auto_ml_by_flow[str(_fid)] = _pred
+            _flagged_n = int(_auto_res.get("records_flagged", 0))
+            _auto_ml_status = f"{_auto_ml_bundle_dir.name} ({_flagged_n}/{len(_sample_rows)} flagged)"
+            st.session_state["_dg_auto_ml_cache"] = {
+                "sig": _auto_ml_sig,
+                "by_flow": _auto_ml_by_flow,
+                "status": _auto_ml_status,
+            }
+        except Exception:
+            _auto_ml_status = "unavailable"
+elif _auto_ml_bundle_dir is not None:
+    _auto_ml_status = f"{_auto_ml_bundle_dir.name} (idle)"
+
 # ------------------------------------------------------------------ tabs
 tab_monitor, tab_alerts, tab_traffic, tab_ml, tab_benchmark = st.tabs(
     [
@@ -1174,150 +1328,244 @@ with tab_monitor:
                 )
             render_empty("shield", "No alerts to display yet.", guidance)
     else:
-        chart_cols = st.columns(2)
-        filtered_serious = severity_counts(filtered_alerts)
-        with chart_cols[0]:
-            with panel("severity"):
-                panel_header(
-                    "pie-chart",
-                    "Severity mix",
-                    "Share of visible alerts by severity. Severity is the only hue-coded dimension.",
-                )
-                severity_labels = [
-                    severity for severity in SEVERITY_ORDER if filtered_serious.get(severity)
-                ] + [
-                    severity for severity in filtered_serious
-                    if severity not in SEVERITY_ORDER
-                ]
-                donut_total = sum(filtered_serious[s] for s in severity_labels)
-                donut = go.Figure(go.Pie(
-                    labels=severity_labels,
-                    values=[filtered_serious[severity] for severity in severity_labels],
-                    hole=0.62,
-                    sort=False,
-                    marker={
-                        "colors": [
-                            SEVERITY_COLORS.get(str(severity), PLOT_NEUTRAL)
-                            for severity in severity_labels
-                        ],
-                        "line": {"color": PLOT_SURFACE, "width": 2},
-                    },
-                    textinfo="none",
-                    hovertemplate="%{label}: %{value} alerts (%{percent:.1%})<extra></extra>",
-                ))
-                style_figure(donut, height=310)
-                donut.update_layout(
-                    showlegend=False,
-                    margin={"l": 8, "r": 8, "t": 8, "b": 8},
-                    annotations=[
-                        {
-                            "text": f"{donut_total:,}",
-                            "x": 0.5, "y": 0.54, "xref": "paper", "yref": "paper",
-                            "showarrow": False,
-                            "font": {"size": 24, "color": PLOT_TITLE, "family": FONT_STACK},
-                        },
-                        {
-                            "text": "visible alerts",
-                            "x": 0.5, "y": 0.42, "xref": "paper", "yref": "paper",
-                            "showarrow": False,
-                            "font": {"size": 10, "color": PLOT_FAINT, "family": FONT_STACK},
-                        },
-                    ],
-                )
-                show_figure(donut)
-                legend_items = "".join(
-                    f'<span class="dg-legend-item">'
-                    f'<span class="dg-dot sev-{esc(severity)}"></span>'
-                    f"{esc(str(severity).title())} <b>{filtered_serious[severity]:,}</b>"
-                    f'<span class="dg-legend-pct">'
-                    f"{(100.0 * filtered_serious[severity] / donut_total if donut_total else 0.0):.0f}%</span></span>"
-                    for severity in severity_labels
-                )
-                st.markdown(f'<div class="dg-legend">{legend_items}</div>', unsafe_allow_html=True)
-        with chart_cols[1]:
-            with panel("classes"):
-                panel_header(
-                    "bar-chart",
-                    "Alerts by threat class",
-                    "Deterministic heuristic alerts grouped by threat class for the current filters.",
-                )
-                filtered_classes = dict(sorted(count_by_field(filtered_alerts, "threat_class").items()))
-                class_bar = go.Figure(go.Bar(
-                    x=list(filtered_classes.values()),
-                    y=list(filtered_classes.keys()),
-                    orientation="h",
-                    marker={"color": [
-                        CLASS_COLORS.get(str(cls), PLOT_ACCENT) for cls in filtered_classes
-                    ]},
-                    text=list(filtered_classes.values()),
-                    textposition="outside",
-                    cliponaxis=False,
-                    hovertemplate="%{y}: %{x} alerts<extra></extra>",
-                ))
-                style_figure(class_bar, height=310)
-                class_bar.update_layout(
-                    margin={"l": 10, "r": 34, "t": 8, "b": 10},
-                    showlegend=False,
-                )
-                class_bar.update_xaxes(title=None, rangemode="tozero")
-                class_bar.update_yaxes(title=None, showgrid=False, automargin=True)
-                show_figure(class_bar)
+        from dashboard.logic import (
+            peak_spike_annotation as _peak_spike,
+            threat_analysis_cards as _threat_cards,
+        )
+        from diodeguard.exporters import format_advisory_mitigation as _fmt_mitig
+        from diodeguard.schema import MITRE_ATTACK as _MON_MITRE
 
-        with panel("timeline"):
-            panel_header(
-                "activity",
-                "Alert timeline",
-                "Marker size scales with detector confidence; color and marker shape encode "
-                "severity. Hover for flow, detector, and confidence details.",
-            )
-            points = timeline_points(filtered_alerts)
-            timeline_epochs = [p["epoch"] for p in points if p.get("epoch") is not None]
-            use_epoch = len(timeline_epochs) == len(points) and len(points) > 1
-            timeline = go.Figure()
-            for severity in SEVERITY_ORDER + sorted(
-                {str(p.get("severity")) for p in points} - set(SEVERITY_ORDER)
-            ):
-                subset = [p for p in points if str(p.get("severity")) == severity]
-                if not subset:
-                    continue
-                timeline.add_trace(go.Scatter(
-                    x=[
-                        datetime.fromtimestamp(p["epoch"], tz=timezone.utc).isoformat()
-                        if use_epoch else p.get("timestamp")
-                        for p in subset
-                    ],
-                    y=[p.get("threat_class") for p in subset],
-                    mode="markers",
-                    name=severity.title(),
-                    marker={
-                        "size": [9 + 11 * float(p.get("confidence") or 0.0) for p in subset],
-                        "color": SEVERITY_COLORS.get(severity, PLOT_NEUTRAL),
-                        "symbol": SEVERITY_SYMBOLS.get(severity, "circle"),
-                        "opacity": 0.92,
-                        "line": {"width": 1, "color": PLOT_SURFACE},
-                    },
-                    text=[
-                        f"{p.get('flow_id')} · confidence={p.get('confidence')} · {p.get('detector_id')}"
-                        for p in subset
-                    ],
-                    hoverinfo="text+x+y",
-                ))
-            style_figure(timeline, height=390)
-            legend_top(timeline)
-            timeline.update_layout(
-                xaxis_title="Event timestamp (UTC)" if use_epoch else "Event timestamp",
-                yaxis_title="Threat class",
-            )
-            if use_epoch:
-                timeline.update_xaxes(
-                    tickformat="%m-%d %H:%M",
-                    hoverformat="%Y-%m-%d %H:%M:%S UTC",
+        # ---- Middle Row (1440x900 above the fold): Combined Traffic + Alert Timeline | Multi-Sensor Consensus Feed ----
+        mid_left, mid_right = st.columns([1.45, 1.0])
+        with mid_left:
+            with panel("combined_timeline"):
+                panel_header(
+                    "activity",
+                    "Live alert & traffic timeline",
+                    "Monochrome traffic rate curve behind severity-colored alert markers.",
                 )
-            show_figure(timeline)
+                _mon_rate = rate_series(history, bucket_seconds=5.0) if history else []
+                _pts = timeline_points(filtered_alerts)
+                _comb = go.Figure()
+                if _mon_rate:
+                    _comb.add_trace(go.Scatter(
+                        x=[
+                            datetime.fromtimestamp(p["epoch"], tz=timezone.utc).isoformat()
+                            if p.get("epoch") is not None else p.get("timestamp")
+                            for p in _mon_rate
+                        ],
+                        y=[p["events_per_second"] for p in _mon_rate],
+                        mode="lines",
+                        fill="tozeroy",
+                        fillcolor=PLOT_ACCENT_FILL,
+                        line={"color": PLOT_NEUTRAL, "width": 1.8},
+                        name="Traffic (ev/s)",
+                        yaxis="y",
+                        hovertemplate="%{x}<br>%{y:.1f} ev/s<extra></extra>",
+                    ))
+                for _sev in SEVERITY_ORDER + sorted(
+                    {str(p.get("severity")) for p in _pts} - set(SEVERITY_ORDER)
+                ):
+                    _sub = [p for p in _pts if str(p.get("severity")) == _sev]
+                    if not _sub:
+                        continue
+                    _comb.add_trace(go.Scatter(
+                        x=[
+                            datetime.fromtimestamp(p["epoch"], tz=timezone.utc).isoformat()
+                            if p.get("epoch") is not None else p.get("timestamp")
+                            for p in _sub
+                        ],
+                        y=[float(p.get("confidence") or 0.0) for p in _sub],
+                        mode="markers",
+                        name=_sev.title(),
+                        yaxis="y2" if _mon_rate else "y",
+                        marker={
+                            "size": [8 + 9 * float(p.get("confidence") or 0.0) for p in _sub],
+                            "color": SEVERITY_COLORS.get(_sev, PLOT_NEUTRAL),
+                            "symbol": SEVERITY_SYMBOLS.get(_sev, "circle"),
+                            "line": {"width": 1, "color": PLOT_SURFACE},
+                        },
+                        text=[
+                            f"{p.get('threat_class')} · {p.get('flow_id')} · conf={p.get('confidence')}"
+                            for p in _sub
+                        ],
+                        hoverinfo="text+x",
+                    ))
+                style_figure(_comb, height=260)
+                legend_top(_comb)
+                _comb.update_layout(
+                    margin={"l": 10, "r": 12, "t": 22, "b": 8},
+                    xaxis_title="Event time (UTC)",
+                    yaxis={"title": "ev/s" if _mon_rate else "confidence", "rangemode": "tozero", "title_font": {"color": PLOT_TEXT}},
+                    xaxis_title_font={"color": PLOT_TEXT},
+                )
+                if _mon_rate:
+                    _comb.update_layout(
+                        yaxis2={
+                            "title": "conf",
+                            "overlaying": "y",
+                            "side": "right",
+                            "range": [0, 1.05],
+                            "showgrid": False,
+                            "tickfont": {"color": PLOT_FAINT},
+                            "title_font": {"color": PLOT_TEXT},
+                        }
+                    )
+                _comb.update_xaxes(tickformat="%H:%M:%S", hoverformat="%Y-%m-%d %H:%M:%S UTC")
+                show_figure(_comb)
+
+        with mid_right:
+            with panel("consensus_feed"):
+                panel_header(
+                    "list",
+                    "Multi-sensor consensus feed",
+                    "Real sensor correlation badges (DG = DiodeGuard, Z = Zeek, S = Suricata).",
+                )
+                _SHORT_CLASS = {
+                    "encrypted_session_anomaly": "tls_anom",
+                    "dga_dns_tunnelling": "dga_dns",
+                    "data_exfiltration": "exfil",
+                    "reconnaissance": "recon",
+                    "c2_beaconing": "c2_beacon",
+                    "ddos": "ddos",
+                }
+                _feed_rows = [
+                    {
+                        "Time": str(a.get("timestamp") or "")[11:19],
+                        "Class": str(a.get("threat_class") or ""),
+                        "Sensors": _sensor_badge(a),
+                        "Confirmed": int(a.get("tool_agreement_count") or 1) >= 2,
+                        "Severity": a.get("severity"),
+                    }
+                    for a in list(reversed(filtered_alerts))[:6]
+                ]
+                render_table(
+                    [
+                        {"key": "Time", "label": "Time", "cls": "mono"},
+                        {
+                            "key": "Class",
+                            "label": "Class",
+                            "cls": "mono",
+                            "render": lambda v, _r: (
+                                f'<span title="{esc(v)}">{esc(_SHORT_CLASS.get(str(v), str(v)))}</span>'
+                            ),
+                        },
+                        {
+                            "key": "Sensors",
+                            "label": "Sensors",
+                            "render": lambda v, r: (
+                                f'<span class="dg-consent-pill{" confirmed" if r.get("Confirmed") else ""}">{esc(v)}</span>'
+                            ),
+                        },
+                        {"key": "Severity", "label": "Sev", "render": lambda v, _r: badge_html(v)},
+                    ],
+                    _feed_rows,
+                    max_height=260,
+                    empty_text="No consensus alerts.",
+                )
+
+        # ---- Bottom Row: 6-Class MITRE Sparklines (3x2) | Selected Incident · Advisory Action ----
+        bot_left, bot_right = st.columns([1.45, 1.0])
+        with bot_left:
+            _cards = _threat_cards(history, filtered_alerts)
+            _card_html = "".join(
+                f'<div class="dg-threat-card">'
+                f'<div class="dg-threat-head">'
+                f'<span class="dg-threat-title">'
+                f'<span class="dg-dot {"sev-" + c["severity"] if c["severity"] != "none" else ""}"></span>'
+                f'{esc(c["title"])}</span>'
+                f'<span class="dg-threat-mitre">{esc(c["mitre"])}</span></div>'
+                + _sparkline_svg(c.get("spark_points") or [], str(c.get("spark_kind") or "area"))
+                + f'<div class="dg-threat-row"><span>Alerts</span><b>{c["alerts"]:,}</b></div>'
+                f'<div class="dg-threat-row"><span>{esc(c["metrics"][0][0])}</span><b>{esc(c["metrics"][0][1])}</b></div>'
+                f'</div>'
+                for c in _cards
+            )
+            st.markdown(f'<div class="dg-threat-grid compact">{_card_html}</div>', unsafe_allow_html=True)
+
+        with bot_right:
+            with panel("selected_incident"):
+                panel_header(
+                    "shield-check",
+                    "Selected incident · advisory action",
+                    "Inline triage & offline rule chips. Never auto-executed.",
+                )
+                _inc = filtered_alerts[-1]
+                _inc_flow_id = str(_inc.get("flow_id") or "")
+                _inc_hist = next((r for r in history if str(r.get("flow_id") or "") == _inc_flow_id), {})
+                _inc_ev = _inc.get("evidence_features") if isinstance(_inc.get("evidence_features"), dict) else {}
+                _inc_sport = _inc_hist.get("src_port")
+                _inc_dport = _inc_hist.get("dst_port")
+                _tuple_txt = (
+                    f"{_short_ip(_inc.get('src_ip'))}:{_inc_sport or '-'} → "
+                    f"{_short_ip(_inc.get('dst_ip'))}:{_inc_dport or '-'}"
+                )
+                _inc_mitre = _inc.get("mitre_attack") or _MON_MITRE.get(str(_inc.get("threat_class") or ""), "n/a")
+                _ja3 = _inc_hist.get("tls_fingerprint") or _inc_ev.get("tls_fingerprint")
+                _ja4 = _inc_hist.get("tls_ja4") or _inc_ev.get("tls_ja4")
+                _ja3s = _inc_hist.get("tls_ja3s") or _inc_ev.get("tls_ja3s")
+                _chips = [f'<span class="dg-chip privacy">MITRE {esc(_inc_mitre)}</span>']
+                if _ja3:
+                    _chips.append(f'<span class="dg-chip">JA3: {esc(str(_ja3)[:16])}…</span>')
+                if _ja4:
+                    _chips.append(f'<span class="dg-chip">JA4: {esc(str(_ja4)[:18])}…</span>')
+                if _ja3s:
+                    _chips.append(f'<span class="dg-chip">JA3S: {esc(str(_ja3s)[:16])}…</span>')
+                _chips.append('<span class="dg-chip privacy">METADATA ONLY · NOT DECRYPTED</span>')
+                _inc_fb_key = _alert_feedback_key(_inc)
+                _inc_fb = _feedback_map.get(_inc_fb_key)
+                _inc_state = _inc_fb["label"] if _inc_fb else "open"
+                st.markdown(
+                    f'<div class="dg-incident-tuple">{esc(_tuple_txt)}</div>'
+                    f'<div style="font-size:11.5px;color:var(--dg-text-3);margin-bottom:4px;">'
+                    f'{badge_html(_inc.get("severity"))} &nbsp;<b>{esc(_inc.get("threat_class"))}</b> · '
+                    f'flow <code>{esc(_inc_flow_id)}</code> · triage: <code>{esc(_inc_state)}</code></div>'
+                    f'<div class="dg-chip-row">{"".join(_chips)}</div>',
+                    unsafe_allow_html=True,
+                )
+                _tb1, _tb2, _tb3 = st.columns(3)
+                if _tb1.button("Ack", key="mon_btn_ack", width="stretch"):
+                    _append_feedback(_feedback_path, alert=_inc, label="acknowledged", note="Inline monitor ack")
+                    st.rerun()
+                if _tb2.button("False Pos", key="mon_btn_fp", width="stretch"):
+                    _append_feedback(_feedback_path, alert=_inc, label="false_positive", note="Inline monitor FP")
+                    st.rerun()
+                if _tb3.button("Escalate", key="mon_btn_esc", width="stretch"):
+                    _append_feedback(_feedback_path, alert=_inc, label="escalated", note="Inline monitor escalate")
+                    st.rerun()
+
+                st.caption("Offline Mitigation Pack (Not Auto-Executed)")
+                _adv = _fmt_mitig(_inc)
+                _mc_r1 = st.columns(2)
+                _mc_r1[0].download_button("nftables", data=_adv["suggested_nftables"], file_name="advisory.nft", mime="text/plain", key="mon_dl_nft", width="stretch")
+                _mc_r1[1].download_button("iptables", data=_adv["suggested_iptables"], file_name="advisory_ipt.sh", mime="text/plain", key="mon_dl_ipt", width="stretch")
+                _mc_r2 = st.columns(2)
+                _mc_r2[0].download_button("Suricata", data=_adv["suggested_suricata"], file_name="advisory.rules", mime="text/plain", key="mon_dl_suri", width="stretch")
+                _mc_r2[1].download_button("WinFW", data=_adv["suggested_windows_firewall"], file_name="advisory_fw.ps1", mime="text/plain", key="mon_dl_win", width="stretch")
 
 # ------------------------------------------------------------------ Alerts & Evidence
 with tab_alerts:
-    if not filtered_alerts:
+    _suri_eve_path = ROOT / "var" / "corpus" / "heavy_suricata_eve.json"
+    _correlate_on = False
+    if _suri_eve_path.is_file() and filtered_alerts:
+        _correlate_on = st.toggle(
+            "Correlate alerts with passive Suricata eve.json (cross-sensor consensus)",
+            value=False,
+            key="dg_correlate_suricata",
+        )
+    if _correlate_on:
+        from diodeguard.adapters.suricata import load_suricata_alerts as _load_suri
+        from diodeguard.correlator import correlate_alerts as _correlate
+
+        _display_alerts = _correlate(filtered_alerts, _load_suri(_suri_eve_path), window_seconds=60.0)
+        _confirmed_cnt = sum(1 for a in _display_alerts if a.get("consensus_tier") == "multi_sensor_confirmed")
+        st.caption(
+            f"Cross-sensor consensus active: **{_confirmed_cnt}** multi-sensor confirmed incident(s) "
+            f"across {len(_display_alerts)} correlated alert(s)."
+        )
+    else:
+        _display_alerts = filtered_alerts
+    if not _display_alerts:
         render_empty(
             "filter",
             "No alerts match the current filters.",
@@ -1330,9 +1578,6 @@ with tab_alerts:
                 panel_header(
                     "list",
                     f"Alert feed · {len(filtered_alerts):,} visible",
-                    "Structured alerts with detector version and confidence. Provenance, model "
-                    "version, and deduplication status appear in the evidence detail below. All "
-                    "values are metadata-only.",
                 )
             with feed_header[1]:
                 jsonl_export = "\n".join(
@@ -1347,23 +1592,66 @@ with tab_alerts:
                     width="stretch",
                     key="download_filtered_alerts",
                 )
+                import csv as _csv
+                import io as _io
+                from diodeguard.exporters import CSV_COLUMNS as _CSV_COLS, alert_to_csv_row as _csv_row
+
+                _csv_buf = _io.StringIO()
+                _writer = _csv.writer(_csv_buf)
+                _writer.writerow(_CSV_COLS)
+                for _al in _display_alerts:
+                    _writer.writerow(_csv_row(_al))
+                st.download_button(
+                    "Download filtered CSV",
+                    data=_csv_buf.getvalue(),
+                    file_name="diodeguard_filtered_alerts.csv",
+                    mime="text/csv",
+                    icon=":material/table_view:",
+                    width="stretch",
+                    key="download_filtered_csv",
+                )
+            _FULL_SHORT_CLASS = {
+                "encrypted_session_anomaly": "tls_anom",
+                "dga_dns_tunnelling": "dga_dns",
+                "data_exfiltration": "exfil",
+                "reconnaissance": "recon",
+                "c2_beaconing": "c2_beacon",
+                "ddos": "ddos",
+            }
             feed_records = [
                 {
-                    "Timestamp": a.get("timestamp"),
+                    "Time": str(a.get("timestamp") or "")[11:19] or str(a.get("timestamp") or ""),
+                    "TimestampFull": str(a.get("timestamp") or ""),
                     "Class": a.get("threat_class"),
                     "Severity": a.get("severity"),
                     "Confidence": a.get("confidence"),
                     "Flow": a.get("flow_id"),
-                    "Source": a.get("src_ip"),
-                    "Destination": a.get("dst_ip"),
-                    "Detector": a.get("detector_id"),
+                    "Source": _short_ip(a.get("src_ip")),
+                    "Destination": _short_ip(a.get("dst_ip")),
+                    "Detector": (
+                        f"{a.get('detector_id')} ({','.join(a.get('sensor_sources') or [])})"
+                        if a.get("tool_agreement_count", 1) >= 2
+                        else a.get("detector_id")
+                    ),
                 }
-                for a in filtered_alerts
+                for a in _display_alerts
             ]
             render_table(
                 [
-                    {"key": "Timestamp", "label": "Timestamp"},
-                    {"key": "Class", "label": "Class", "cls": "mono"},
+                    {
+                        "key": "Time",
+                        "label": "Time",
+                        "cls": "mono",
+                        "render": lambda v, r: f'<span title="{esc(r.get("TimestampFull", ""))}">{esc(v)}</span>',
+                    },
+                    {
+                        "key": "Class",
+                        "label": "Class",
+                        "cls": "mono",
+                        "render": lambda v, _r: (
+                            f'<span title="{esc(v)}">{esc(_FULL_SHORT_CLASS.get(str(v), str(v)))}</span>'
+                        ),
+                    },
                     {
                         "key": "Severity",
                         "label": "Severity",
@@ -1386,9 +1674,12 @@ with tab_alerts:
 
         panel_header(
             "search",
-            "Evidence detail and optional copilot",
-            "Inspect exact feature values, provenance, confidence semantics, missing fields, "
-            "and an optional advisory summary.",
+            (
+                "Evidence detail and optional copilot"
+                if os.environ.get("OPENAI_API_KEY")
+                else "Evidence detail"
+            ),
+            "Inspect exact feature values, provenance, confidence semantics, and missing fields.",
         )
         selected_index = st.selectbox(
             "Select alert to inspect",
@@ -1403,20 +1694,67 @@ with tab_alerts:
             key="selected_alert_index",
         )
         selected_alert = filtered_alerts[selected_index]
+        _sel_tagged = _active_policy.apply_to_alerts([selected_alert])[0]
+        _sel_fb_key = _alert_feedback_key(selected_alert)
+        _sel_fb = _feedback_map.get(_sel_fb_key)
+        _sel_triage = _sel_fb["label"] if _sel_fb else "open"
+        _sel_consensus = selected_alert.get("consensus_tier", "single_sensor")
+        from diodeguard.schema import MITRE_ATTACK as _MITRE_ATTACK
+
+        _sel_mitre = selected_alert.get("mitre_attack") or _MITRE_ATTACK.get(
+            str(selected_alert.get("threat_class") or ""), "n/a"
+        )
+        _sel_ml_pred = _auto_ml_by_flow.get(str(selected_alert.get("flow_id") or ""))
+        _ml_badge_html = ""
+        if _sel_ml_pred:
+            _ml_cls = _sel_ml_pred.get("top_class") or "benign"
+            _ml_sc = _sel_ml_pred.get("top_score")
+            _ml_sc_txt = f" {float(_ml_sc):.2f}" if isinstance(_ml_sc, (int, float)) else ""
+            _ml_badge_html = f'<span class="dg-badge">ML {esc(_ml_cls)}{esc(_ml_sc_txt)}</span>'
         st.markdown(
             f'<div class="dg-detail-head">{badge_html(selected_alert.get("severity"))}'
             f'<span class="dg-detail-class">{esc(selected_alert.get("threat_class"))}</span>'
+            f'<span class="dg-badge">MITRE {esc(_sel_mitre)}</span>'
+            f'{_ml_badge_html}'
             f'<span class="dg-detail-flow">flow <b>{esc(selected_alert.get("flow_id"))}</b>'
             f" · {esc(selected_alert.get('timestamp'))}</span></div>",
             unsafe_allow_html=True,
         )
-        detail_cols = st.columns(4)
-        detail_cols[0].metric("Threat class", str(selected_alert.get("threat_class")))
-        detail_cols[1].metric("Severity", str(selected_alert.get("severity")))
-        detail_cols[2].metric("Confidence", str(selected_alert.get("confidence")))
-        detail_cols[3].metric(
-            "Schema", str(selected_alert.get("schema_version", "legacy"))
+        detail_items = [
+            ("Threat class", selected_alert.get("threat_class")),
+            ("Severity", selected_alert.get("severity")),
+            ("Confidence", selected_alert.get("confidence")),
+            ("Policy / Triage", f"{_sel_tagged['policy_status']} · {_sel_triage}"),
+        ]
+        detail_html = "".join(
+            f'<div class="dg-mini-metric"><div class="dg-mini-metric-label">{esc(lbl)}</div>'
+            f'<div class="dg-mini-metric-value">{esc(val)}</div></div>'
+            for lbl, val in detail_items
         )
+        st.markdown(f'<div class="dg-wrap-grid">{detail_html}</div>', unsafe_allow_html=True)
+        with st.expander(f"Analyst triage (local feedback store · current: {_sel_triage})", expanded=False):
+            tc1, tc2, tc3 = st.columns([1.4, 2.2, 1.0])
+            chosen_label = tc1.selectbox(
+                "Triage status",
+                list(_VALID_TRIAGE_LABELS),
+                index=list(_VALID_TRIAGE_LABELS).index(_sel_triage) if _sel_triage in _VALID_TRIAGE_LABELS else 0,
+                key=f"triage_sel_{_sel_fb_key}",
+            )
+            triage_note = tc2.text_input(
+                "Analyst note",
+                value=_sel_fb.get("note", "") if _sel_fb else "",
+                placeholder="e.g., expected CDN download, confirmed SYN flood",
+                key=f"triage_note_{_sel_fb_key}",
+            )
+            if tc3.button("Save triage", key=f"triage_save_{_sel_fb_key}", width="stretch"):
+                _append_feedback(_feedback_path, alert=selected_alert, label=chosen_label, note=triage_note)
+                st.success(f"Saved `{chosen_label}` to var/state/feedback.jsonl")
+                st.rerun()
+            st.caption(
+                f"Consensus tier: `{_sel_consensus}` · Policy: `{_sel_tagged['policy_status']}` "
+                f"({ _sel_tagged['policy_reason'] or 'no allowlist match' }). "
+                "Triage labels stay strictly local in var/state/feedback.jsonl."
+            )
         st.markdown(
             '<div class="dg-explain"><strong>Why this fired</strong>'
             f"{esc(selected_alert.get('explanation', 'No explanation provided.'))}</div>",
@@ -1464,65 +1802,55 @@ with tab_alerts:
                         f"Metadata only: `{selected_alert.get('metadata_only')}` · "
                         f"payload decrypted: `{selected_alert.get('payload_decrypted', 'n/a')}`"
                     )
-        with st.expander("Evidence features (JSON)", expanded=True):
+        with st.expander("Evidence features (JSON)", expanded=False):
             render_json_block(selected_alert.get("evidence_features", {}))
 
-        copilot_key = f"{selected_alert.get('flow_id')}:{selected_alert.get('deduplication_key')}"
-        cached_copilot = st.session_state.get("copilot_result")
-        copilot_summary = (
-            cached_copilot.get("result")
-            if isinstance(cached_copilot, dict) and cached_copilot.get("key") == copilot_key
-            else None
-        )
-        with st.expander(
-            "Optional analyst copilot (advisory only, never detection)",
-            expanded=copilot_summary is not None,
-        ):
-            st.caption(
-                "Input is restricted to structured alert fields; payload/secret keys are stripped. "
-                "The core detector decision is never changed. Local deterministic mode works offline; "
-                "external LLM use requires explicit opt-in and OPENAI_API_KEY."
+        with st.expander("Mitigation Rules (Advisory — not auto-executed)", expanded=False):
+            from diodeguard.exporters import (
+                build_mitigation_rule_pack,
+                format_advisory_mitigation,
             )
-            opt_in_external = st.checkbox(
-                "Explicitly opt in to external LLM API (requires OPENAI_API_KEY)",
-                value=False,
-                key=f"copilot_opt_in_{abs(hash(copilot_key))}",
-                help="Disabled by default. If unchecked, a deterministic local summary is shown.",
+
+            advisory = format_advisory_mitigation(selected_alert)
+            rule_pack = build_mitigation_rule_pack(filtered_alerts)
+            mt1, mt2, mt3, mt4 = st.tabs(["nftables", "iptables", "Suricata", "WinFW"])
+            with mt1:
+                st.code(advisory["suggested_nftables"], language="bash")
+                st.download_button("Download full pack (.nft)", data=rule_pack["nftables_script"], file_name="diodeguard_advisory.nft", mime="text/plain", key="dl_nft_pack")
+            with mt2:
+                st.code(advisory["suggested_iptables"], language="bash")
+                st.download_button("Download full pack (.sh)", data=rule_pack["iptables_script"], file_name="diodeguard_advisory_iptables.sh", mime="text/plain", key="dl_ipt_pack")
+            with mt3:
+                st.code(advisory["suggested_suricata"], language="text")
+                st.download_button("Download full pack (.rules)", data=rule_pack["suricata_rules"], file_name="diodeguard_advisory.rules", mime="text/plain", key="dl_suri_pack")
+            with mt4:
+                st.code(advisory["suggested_windows_firewall"], language="powershell")
+                st.download_button("Download full pack (.ps1)", data=rule_pack["windows_firewall_ps1"], file_name="diodeguard_advisory_fw.ps1", mime="text/plain", key="dl_win_pack")
+
+        if os.environ.get("OPENAI_API_KEY"):
+            copilot_key = f"{selected_alert.get('flow_id')}:{selected_alert.get('deduplication_key')}"
+            cached_copilot = st.session_state.get("copilot_result")
+            copilot_summary = (
+                cached_copilot.get("result")
+                if isinstance(cached_copilot, dict) and cached_copilot.get("key") == copilot_key
+                else None
             )
-            if st.button(
-                "Summarize selected alert",
-                icon=":material/summarize:",
-                key=f"copilot_btn_{abs(hash(copilot_key))}",
+            with st.expander(
+                "Analyst copilot (opt-in LLM summary)",
+                expanded=copilot_summary is not None,
             ):
-                api_key = os.environ.get("OPENAI_API_KEY") if opt_in_external else None
-                config = CopilotConfig(
-                    enabled=bool(opt_in_external and api_key), api_key=api_key
-                )
-                copilot_summary = summarize_alert(selected_alert, config)
-                st.session_state.copilot_result = {
-                    "key": copilot_key,
-                    "result": copilot_summary,
-                }
-            if copilot_summary:
-                mode = str(copilot_summary.get("mode", "unknown"))
-                st.markdown(
-                    f"**Mode:** `{esc(mode)}` · "
-                    f"**Advisory only:** `{copilot_summary.get('advisory_only', True)}`"
-                )
-                st.markdown("**Summary**")
-                st.write(copilot_summary.get("summary"))
-                copilot_cols = st.columns(2)
-                with copilot_cols[0]:
-                    st.markdown("**Evidence citations**")
-                    for citation in copilot_summary.get("evidence_citations", []) or []:
-                        st.markdown(f"- {citation}")
-                with copilot_cols[1]:
-                    st.markdown("**Investigation questions**")
-                    for question in copilot_summary.get("investigation_questions", []) or []:
-                        st.markdown(f"- {question}")
-                st.caption(f"Uncertainty: {copilot_summary.get('uncertainty', 'not stated')}")
-                if copilot_summary.get("fallback_reason"):
-                    st.caption(f"Fallback reason: {copilot_summary['fallback_reason']}")
+                if st.button(
+                    "Summarize selected alert",
+                    icon=":material/summarize:",
+                    key=f"copilot_btn_{abs(hash(copilot_key))}",
+                ):
+                    api_key = os.environ.get("OPENAI_API_KEY")
+                    config = CopilotConfig(enabled=bool(api_key), api_key=api_key)
+                    copilot_summary = summarize_alert(selected_alert, config)
+                    st.session_state.copilot_result = {"key": copilot_key, "result": copilot_summary}
+                if copilot_summary:
+                    st.write(copilot_summary.get("summary"))
+                    st.caption(f"Uncertainty: {copilot_summary.get('uncertainty', 'not stated')}")
 
 # ------------------------------------------------------------------ Traffic & Captures
 with tab_traffic:
@@ -1535,17 +1863,24 @@ with tab_traffic:
             "Alert-file review mode only loads alerts.",
         )
     else:
-        fmt_name = (
-            format_display_name(active_controller.adapter_format)
-            if active_controller is not None else "unknown"
-        )
+        fmt_raw = active_controller.adapter_format if active_controller is not None else "unknown"
+        fmt_short_map = {
+            "pcap": "PCAP / pcapng",
+            "jsonl": "JSONL",
+            "zeek": "Zeek TSV/JSON",
+            "suricata": "Suricata EVE",
+            "netflow": "NetFlow v5/v9",
+            "ipfix": "IPFIX v10",
+            "sflow": "sFlow v5",
+        }
+        fmt_name = fmt_short_map.get(str(fmt_raw).lower(), format_display_name(fmt_raw))
         with panel("capture"):
             panel_header(
                 "database",
                 "Capture and metadata source",
                 "Wireshark-compatible passive view: packet and flow headers, DNS question metadata, "
-                "and TLS ClientHello fingerprint/SNI only. Payload bytes are never stored, "
-                "displayed, or decrypted.",
+                "and TLS ClientHello/ServerHello JA3/JA4/JA3S metadata only. Payload bytes are never "
+                "stored, displayed, or decrypted.",
             )
             source_cols = st.columns(4)
             source_cols[0].metric("Format", fmt_name)
@@ -1558,6 +1893,21 @@ with tab_traffic:
                 "Replay cap",
                 "5,000 (hit)" if getattr(active_controller, "truncated", False) else "within cap",
             )
+            preset_cols = st.columns(6)
+            for p_col, (p_label, p_query) in zip(
+                preset_cols,
+                [
+                    ("All", ""),
+                    ("TLS / JA4", "tls"),
+                    ("QUIC", "quic"),
+                    ("DNS", "dns"),
+                    ("SYN", "SYN"),
+                    ("TCP", "tcp"),
+                ],
+            ):
+                if p_col.button(p_label, key=f"preset_{p_label}", width="stretch"):
+                    st.session_state["capture_metadata_search"] = p_query
+                    st.rerun()
             source_search = st.text_input(
                 "Display filter (Wireshark-style)",
                 key="capture_metadata_search",
@@ -1624,6 +1974,7 @@ with tab_traffic:
             )
 
         metadata_rows: list[dict[str, object]] = []
+        filtered_raw_rows: list[dict[str, object]] = []
         for row in history:
             event_type = str(row.get("event_type") or "flow")
             if event_type == "dns":
@@ -1660,10 +2011,11 @@ with tab_traffic:
             if source_search and not matches_display_filter(record, source_search):
                 continue
             metadata_rows.append(record)
+            filtered_raw_rows.append(row)
         with panel("explorer"):
             panel_header(
                 "table",
-                "Wireshark-style metadata explorer",
+                "Pane 1 · Packet / flow list (Wireshark-style)",
                 f"Showing {len(metadata_rows):,} of {len(history):,} normalized metadata records. "
                 "No payload columns exist by design.",
             )
@@ -1684,9 +2036,153 @@ with tab_traffic:
                     {"key": "Alerts", "label": "Alerts", "align": "num"},
                 ],
                 metadata_rows,
-                max_height=340,
+                max_height=300,
                 empty_text="No metadata records match the current filter.",
             )
+
+        if filtered_raw_rows:
+            from dashboard.logic import (
+                build_dissection_tree as _build_dissection,
+                follow_flow_series as _follow_flow,
+            )
+
+            def _ws_kv_html(mapping: dict[str, object]) -> str:
+                items = "".join(
+                    f'<div class="dg-ws-kv-item"><div class="dg-ws-kv-k">{esc(k)}</div>'
+                    f'<div class="dg-ws-kv-v">{esc("—" if v is None else v)}</div></div>'
+                    for k, v in mapping.items()
+                )
+                return f'<div class="dg-ws-kv">{items}</div>'
+
+            _default_pkt_idx = next(
+                (i for i, r in enumerate(filtered_raw_rows) if (r.get("alerts") or 0) > 0),
+                0,
+            )
+            with panel("dissector"):
+                panel_header(
+                    "search",
+                    "Pane 2 · Protocol dissection tree (metadata only)",
+                    "Select any packet/flow from Pane 1 to expand its Layer 2–7 metadata headers.",
+                )
+                _pkt_idx = st.selectbox(
+                    "Select packet / flow to dissect",
+                    range(len(filtered_raw_rows)),
+                    index=min(_default_pkt_idx, len(filtered_raw_rows) - 1),
+                    format_func=lambda idx: (
+                        f"#{idx + 1} · {filtered_raw_rows[idx].get('flow_id')} · "
+                        f"{filtered_raw_rows[idx].get('protocol') or '?'} · "
+                        f"{filtered_raw_rows[idx].get('src_ip')}:{filtered_raw_rows[idx].get('src_port') or '-'} → "
+                        f"{filtered_raw_rows[idx].get('dst_ip')}:{filtered_raw_rows[idx].get('dst_port') or '-'}"
+                        + ("  [ALERT]" if (filtered_raw_rows[idx].get("alerts") or 0) > 0 else "")
+                    ),
+                    key=f"ws_pkt_select_{len(filtered_raw_rows)}_{source_search}",
+                )
+                _sel_pkt = filtered_raw_rows[_pkt_idx]
+                _tree = _build_dissection(_sel_pkt, alerts)
+
+                _compact_kv: dict[str, object] = {}
+                _compact_kv.update(_tree["frame"])
+                _compact_kv.update(_tree["network"])
+                _compact_kv.update(_tree["transport"])
+                if _tree["application"]:
+                    _compact_kv.update(_tree["application"])
+                st.markdown(_ws_kv_html(_compact_kv), unsafe_allow_html=True)
+
+            with panel("privacy_pane"):
+                panel_header(
+                    "eye-off",
+                    "Pane 3 · Privacy proof & linked alert (replaces raw hex dump)",
+                    "Unlike Wireshark's hex pane, DiodeGuard discards payload bytes at ingest.",
+                )
+                st.markdown(
+                    '<div class="dg-ws-privacy">'
+                    f'{icon("shield-check", 16)}'
+                    '<strong>PAYLOAD BYTES DISCARDED</strong>'
+                    '<span>metadata_only=True · payload_decrypted=False · payload_bytes_stored=0 · Constraint (b)</span>'
+                    '</div>',
+                    unsafe_allow_html=True,
+                )
+                _linked = _tree["linked_alerts"]
+                if _linked:
+                    from diodeguard.schema import MITRE_ATTACK as _WS_MITRE
+
+                    for _la in _linked:
+                        _mcode = _la.get("mitre_attack") or _WS_MITRE.get(str(_la.get("threat_class") or ""), "n/a")
+                        st.markdown(
+                            f'<div class="dg-detail-head">{badge_html(_la.get("severity"))}'
+                            f'<span class="dg-detail-class">{esc(_la.get("threat_class"))}</span>'
+                            f'<span class="dg-badge">MITRE {esc(_mcode)}</span>'
+                            f'<span class="dg-detail-flow">conf <b>{esc(_la.get("confidence"))}</b>'
+                            f' · detector <b>{esc(_la.get("detector_id"))}</b></span></div>',
+                            unsafe_allow_html=True,
+                        )
+                    with st.expander("Linked alert evidence (JSON)", expanded=False):
+                        render_json_block(_linked[0].get("evidence_features", {}))
+                else:
+                    st.caption("No alert fired on this specific packet/flow.")
+
+            with st.expander(
+                f"Follow Flow Timing & Sizes (SPLT metadata) · "
+                f"{_sel_pkt.get('src_ip')} ↔ {_sel_pkt.get('dst_ip')}",
+                expanded=False,
+            ):
+                _ff = _follow_flow(history, _sel_pkt.get("src_ip"), _sel_pkt.get("dst_ip"))
+                _ff_items = [
+                    ("Events in stream", f"{_ff['count']:,}"),
+                    ("Mean Δt (ms)", f"{_ff['mean_gap_ms']}" if _ff["mean_gap_ms"] is not None else "n/a"),
+                    ("Interval CV", f"{_ff['gap_cv']}" if _ff["gap_cv"] is not None else "n/a"),
+                    ("Out / In ratio", f"{_ff['out_in_ratio']}" if _ff["out_in_ratio"] is not None else "n/a"),
+                ]
+                _ff_html = "".join(
+                    f'<div class="dg-mini-metric"><div class="dg-mini-metric-label">{esc(lbl)}</div>'
+                    f'<div class="dg-mini-metric-value">{esc(val)}</div></div>'
+                    for lbl, val in _ff_items
+                )
+                st.markdown(f'<div class="dg-wrap-grid">{_ff_html}</div>', unsafe_allow_html=True)
+                _ff_pts = _ff["points"]
+                if _ff_pts:
+                    _fc1, _fc2 = st.columns(2)
+                    with _fc1:
+                        _size_fig = go.Figure(go.Bar(
+                            x=[p["index"] for p in _ff_pts],
+                            y=[p["signed_bytes"] for p in _ff_pts],
+                            marker_color=[
+                                PLOT_ACCENT if p["signed_bytes"] >= 0 else PLOT_NEUTRAL
+                                for p in _ff_pts
+                            ],
+                            hovertext=[f"{p['direction']} {p['flow_id']} ({p['bytes_abs']:.0f} B)" for p in _ff_pts],
+                            hoverinfo="text+y",
+                            name="Signed bytes (+out / -in)",
+                        ))
+                        style_figure(_size_fig, height=230)
+                        _size_fig.update_layout(
+                            title="Directional packet sizes (+out / -in)",
+                            xaxis_title="Packet index",
+                            yaxis_title="Bytes",
+                            margin={"l": 8, "r": 8, "t": 34, "b": 8},
+                        )
+                        show_figure(_size_fig)
+                    with _fc2:
+                        _gap_pts = [p for p in _ff_pts if p["gap_ms"] is not None]
+                        if _gap_pts:
+                            _gap_fig = go.Figure(go.Scatter(
+                                x=[p["index"] for p in _gap_pts],
+                                y=[p["gap_ms"] for p in _gap_pts],
+                                mode="lines+markers",
+                                line={"color": PLOT_ACCENT, "width": 2},
+                                marker={"size": 5},
+                                name="Δt (ms)",
+                            ))
+                            style_figure(_gap_fig, height=230)
+                            _gap_fig.update_layout(
+                                title="Inter-arrival timing (Δt ms)",
+                                xaxis_title="Packet index",
+                                yaxis_title="Gap (ms)",
+                                margin={"l": 8, "r": 8, "t": 34, "b": 8},
+                            )
+                            show_figure(_gap_fig)
+                        else:
+                            st.caption("Need at least 2 timestamped packets to plot inter-arrival gaps.")
 
         rate_cols = st.columns(2)
         with rate_cols[0]:
@@ -1947,69 +2443,39 @@ with tab_traffic:
                         unsafe_allow_html=True,
                     )
             st.code(
-                "# Example: write a passive capture to a local file (sends no packets)\n"
-                "tshark -i <mirror-interface> -w D:\\captures\\edge.pcapng\n\n"
-                "# Then choose Local capture / export -> D:\\captures\\edge.pcapng (Auto-detect)\n"
-                "# Or configure a periodic snapshot adapter before starting Streamlit:\n"
+                "# Write a passive capture to a local file, then load it in Local capture:\n"
+                "tshark -i <mirror-interface> -w D:\\captures\\edge.pcapng\n"
                 '$env:DIODEGUARD_PASSIVE_ADAPTER = "D:\\captures\\edge.pcapng"',
                 language=None,
-            )
-            st.caption(
-                "The dashboard never captures live interfaces and never decrypts payload. "
-                "For captures larger than the 5,000-event dashboard cap, use the CLI or spool worker."
             )
 
 # ------------------------------------------------------------------ AI / ML Lab
 with tab_ml:
-    panel_header(
-        "cpu",
-        "Three-layer detection architecture",
-        "The deterministic heuristic core, optional ML bundle, and advisory analyst copilot are "
-        "separate layers by design.",
-    )
-    layer_cols = st.columns(3)
-    layer_cards = [
-        (
-            "Layer 1",
-            "shield-check",
-            "Deterministic heuristic core",
-            "Always active for alerts. Explainable rate, periodicity, entropy, fan-out and "
-            "asymmetry rules cover the six threat classes. No LLM dependency.",
-        ),
-        (
-            "Layer 2",
-            "cpu",
-            "Optional ML bundle",
-            "Pure-Python per-class logistic models (with optional scikit-learn / LightGBM training "
-            "adapters) can be trained on labeled features and scored on snapshots.",
-        ),
-        (
-            "Layer 3",
-            "message-square",
-            "Advisory analyst copilot",
-            "Optional summary in Alerts & Evidence. Local deterministic mode works offline; "
-            "external LLM calls require explicit opt-in and sanitized alert fields only.",
-        ),
+    _available_bundles = [
+        p.parent
+        for p in (
+            ROOT / "models_bundle" / "bundle.json",
+            ROOT / "var" / "corpus" / "models_bundle_heavy" / "bundle.json",
+            ROOT / "var" / "datasets" / "models_bundle_iot23" / "bundle.json",
+        )
+        if p.is_file()
     ]
-    for col, (step, icon_name, title, body) in zip(layer_cols, layer_cards):
-        with col:
-            st.markdown(
-                f'<div class="dg-card"><div class="dg-card-icon">{icon(icon_name, 16)}</div>'
-                f'<div><span class="dg-card-step">{esc(step)}</span>'
-                f"<h4>{esc(title)}</h4><p>{esc(body)}</p></div></div>",
-                unsafe_allow_html=True,
-            )
-
-    bundle_dir = ROOT / "models_bundle"
+    if _available_bundles:
+        _bundle_choice = st.selectbox(
+            "Select trained model bundle on disk",
+            range(len(_available_bundles)),
+            format_func=lambda idx: str(_available_bundles[idx].relative_to(ROOT)).replace("\\", "/"),
+            key="disk_bundle_selector",
+        )
+        bundle_dir = _available_bundles[_bundle_choice]
+    else:
+        bundle_dir = ROOT / "models_bundle"
     bundle_manifest_path = bundle_dir / "bundle.json"
     with panel("disk_bundle"):
         panel_header(
             "cpu",
-            "Trained ML model bundle on disk (models_bundle/)",
-            "One-vs-rest per-class artifacts plus a bundle.json manifest, trained by "
-            "scripts/train_models.py. Scoring below exports feature snapshots from the "
-            "loaded replay/capture and runs pure-Python inference locally. Advisory "
-            "only: heuristic alerts are never changed.",
+            f"ML Model Bundle (Advisory) · {bundle_dir.name}/",
+            "Trained on disk via scripts/train_models.py. Scoring never modifies heuristic alerts.",
         )
         if bundle_manifest_path.exists():
             bundle_sig = (str(bundle_manifest_path), bundle_manifest_path.stat().st_mtime_ns)
@@ -2184,322 +2650,10 @@ with tab_ml:
                 language=None,
             )
 
-    if active_controller is None or not active_controller.events:
-        render_empty(
-            "cpu",
-            "ML simulation needs a replay or capture source.",
-            "Load the demo fixture, a local capture or export, an uploaded Wireshark capture, or a "
-            "passive adapter snapshot first. Alert-file review mode has no feature snapshots to score.",
-        )
-    else:
-        with panel("ml_form"):
-            panel_header(
-                "cpu",
-                "Synthetic ML simulation",
-                "Trains a local per-class model bundle on generated synthetic features, then scores the "
-                "current replay's exported feature snapshots. This is a simulation lab only: it never "
-                "changes heuristic alerts, never calls an external service, and is not a production "
-                "accuracy claim.",
-            )
-            with st.form("ml_simulation_form"):
-                form_cols = st.columns(4)
-                with form_cols[0]:
-                    ml_samples = st.selectbox(
-                        "Synthetic samples / class", [30, 60, 120], index=1, key="ml_samples"
-                    )
-                with form_cols[1]:
-                    ml_epochs = st.selectbox(
-                        "Training epochs", [80, 150, 250], index=1, key="ml_epochs"
-                    )
-                with form_cols[2]:
-                    ml_seed = st.number_input(
-                        "Seed", min_value=1, max_value=999999, value=1337, step=1, key="ml_seed"
-                    )
-                with form_cols[3]:
-                    ml_max_records = st.selectbox(
-                        "Max events scored", [64, 250, 500], index=2, key="ml_max_records"
-                    )
-                ml_submitted = st.form_submit_button(
-                    "Train synthetic model and score replay",
-                    type="primary",
-                    icon=":material/model_training:",
-                )
-            if ml_submitted:
-                cache_key = (
-                    str(Path(active_controller.fixture_path).resolve()),
-                    int(ml_samples),
-                    int(ml_epochs),
-                    int(ml_seed),
-                    int(ml_max_records),
-                )
-                with st.spinner("Training synthetic per-class models and scoring feature snapshots..."):
-                    try:
-                        ml_report = run_ml_simulation(
-                            active_controller.fixture_path,
-                            input_format="auto",
-                            source_id="ml-simulation",
-                            samples_per_class=int(ml_samples),
-                            epochs=int(ml_epochs),
-                            seed=int(ml_seed),
-                            max_records=int(ml_max_records),
-                        )
-                        st.session_state.ml_report = {
-                            "cache_key": cache_key,
-                            "report": ml_report,
-                        }
-                    except Exception as exc:  # noqa: BLE001 - surface simulation errors in UI
-                        st.session_state.ml_report = None
-                        render_banner(
-                            "danger",
-                            "alert-circle",
-                            f"<strong>ML simulation failed</strong> · {esc(exc)}",
-                        )
-
-        ml_state = st.session_state.get("ml_report")
-        if ml_state:
-            report = ml_state["report"]
-            training = report.get("training", {})
-            scoring = report.get("scoring", {})
-            render_banner(
-                "warn",
-                "alert-triangle",
-                f"<strong>Advisory simulation</strong> · "
-                f"{esc(report.get('disclosure', 'Synthetic simulation only; not production accuracy.'))}",
-            )
-            st.caption(
-                f"Scored input: {scoring.get('input_path', 'n/a')} · format "
-                f"{format_display_name(scoring.get('input_format'))} · training source: "
-                f"{training.get('dataset_source', 'synthetic')} · "
-                "calibration: local synthetic validation split only."
-            )
-            macro = training.get("macro_average", {})
-            render_kpi_grid(
-                [
-                    {
-                        "icon": "database",
-                        "label": "Synthetic training rows",
-                        "value": f"{int(training.get('samples', 0) or 0):,}",
-                        "sub": "7 classes including benign",
-                    },
-                    {
-                        "icon": "layers",
-                        "label": "Model features",
-                        "value": f"{int(training.get('feature_count', 0) or 0):,}",
-                        "sub": "pure-Python bundle",
-                    },
-                    {
-                        "icon": "activity",
-                        "label": "Records scored",
-                        "value": f"{int(scoring.get('records_scored', 0) or 0):,}",
-                        "sub": "current replay snapshots",
-                    },
-                    {
-                        "icon": "alert-triangle",
-                        "label": "Model-flagged",
-                        "value": f"{int(scoring.get('records_flagged', 0) or 0):,}",
-                        "sub": "any class at or above threshold",
-                    },
-                    {
-                        "icon": "bar-chart",
-                        "label": "Validation F1 (macro)",
-                        "value": f"{float(macro.get('f1', 0.0) or 0.0):.3f}",
-                        "sub": "synthetic split only",
-                    },
-                    {
-                        "icon": "bar-chart",
-                        "label": "Validation PR-AUC (macro)",
-                        "value": f"{float(macro.get('pr_auc', 0.0) or 0.0):.3f}",
-                        "sub": "synthetic split only",
-                    },
-                ]
-            )
-
-            metrics_rows = []
-            for threat_class in THREAT_ORDER:
-                entry = training.get("classes", {}).get(threat_class)
-                if not entry:
-                    continue
-                validation = entry.get("validation_metrics", {})
-                metrics_rows.append({
-                    "Threat class": threat_class,
-                    "Selected model": entry.get("model_type"),
-                    "Calibrated": "yes" if entry.get("calibrated") else "no",
-                    "Precision": f"{float(validation.get('precision', 0.0)):.3f}",
-                    "Recall": f"{float(validation.get('recall', 0.0)):.3f}",
-                    "F1": f"{float(validation.get('f1', 0.0)):.3f}",
-                    "PR-AUC": f"{float(validation.get('pr_auc', 0.0)):.3f}",
-                    "FPR": f"{float(validation.get('false_positive_rate', 0.0)):.3f}",
-                    "Threshold": f"{float(entry.get('threshold', 0.5)):.3f}",
-                })
-            with panel("ml_metrics"):
-                panel_header(
-                    "table",
-                    "Synthetic validation metrics by class",
-                    "Generated synthetic train/validation split only; these numbers are not production accuracy.",
-                )
-                render_table(
-                    [
-                        {"key": "Threat class", "label": "Threat class"},
-                        {"key": "Selected model", "label": "Selected model"},
-                        {"key": "Calibrated", "label": "Calibrated"},
-                        {"key": "Precision", "label": "Precision", "align": "num"},
-                        {"key": "Recall", "label": "Recall", "align": "num"},
-                        {"key": "F1", "label": "F1", "align": "num"},
-                        {"key": "PR-AUC", "label": "PR-AUC", "align": "num"},
-                        {"key": "FPR", "label": "FPR", "align": "num"},
-                        {"key": "Threshold", "label": "Threshold", "align": "num"},
-                    ],
-                    metrics_rows,
-                    max_height=320,
-                    empty_text="No synthetic validation metrics available.",
-                )
-
-            model_chart_cols = st.columns(2)
-            with model_chart_cols[0]:
-                with panel("ml_dist"):
-                    panel_header(
-                        "bar-chart",
-                        "Model top-class distribution (simulation)",
-                        "Advisory model top-class assignment across the scored replay snapshots.",
-                    )
-                    top_counts = scoring.get("top_class_counts", {})
-                    order = [cls for cls in ["benign"] + THREAT_ORDER if cls in top_counts]
-                    model_dist = go.Figure(go.Bar(
-                        x=[top_counts[cls] for cls in order],
-                        y=order,
-                        orientation="h",
-                        marker={"color": [CLASS_COLORS.get(cls, PLOT_ACCENT) for cls in order]},
-                        text=[top_counts[cls] for cls in order],
-                        textposition="outside",
-                        cliponaxis=False,
-                        hovertemplate="%{y}: %{x} events<extra></extra>",
-                    ))
-                    style_figure(model_dist, height=300)
-                    model_dist.update_layout(margin={"l": 10, "r": 30, "t": 8, "b": 10})
-                    model_dist.update_xaxes(title=None, rangemode="tozero")
-                    model_dist.update_yaxes(title=None, showgrid=False, automargin=True)
-                    show_figure(model_dist)
-            with model_chart_cols[1]:
-                with panel("ml_heuristic"):
-                    panel_header(
-                        "bar-chart",
-                        "Heuristic alerts in current session (unchanged)",
-                        "Deterministic heuristic alerts remain the only alert source; the simulation never modifies them.",
-                    )
-                    heuristic_classes = dict(sorted(class_counts(alerts).items()))
-                    if heuristic_classes:
-                        heuristic_fig = go.Figure(go.Bar(
-                            x=list(heuristic_classes.values()),
-                            y=list(heuristic_classes.keys()),
-                            orientation="h",
-                            marker={"color": [
-                                CLASS_COLORS.get(cls, PLOT_ACCENT) for cls in heuristic_classes
-                            ]},
-                            text=list(heuristic_classes.values()),
-                            textposition="outside",
-                            cliponaxis=False,
-                            hovertemplate="%{y}: %{x} alerts<extra></extra>",
-                        ))
-                        style_figure(heuristic_fig, height=300)
-                        heuristic_fig.update_layout(margin={"l": 10, "r": 30, "t": 8, "b": 10})
-                        heuristic_fig.update_xaxes(title=None, rangemode="tozero")
-                        heuristic_fig.update_yaxes(title=None, showgrid=False, automargin=True)
-                        show_figure(heuristic_fig)
-                    else:
-                        render_empty(
-                            "shield",
-                            "No heuristic alerts in this session yet.",
-                            "Run or resume the replay to produce deterministic alerts for comparison.",
-                        )
-
-            predictions = scoring.get("predictions", [])
-            if predictions:
-                ranked = sorted(
-                    (p for p in predictions if p.get("flagged")),
-                    key=lambda p: float(p.get("top_score", 0.0)),
-                    reverse=True,
-                ) or predictions
-                display_limit = min(25, len(ranked))
-                prediction_rows = [
-                    {
-                        "Timestamp": p.get("timestamp"),
-                        "Flow": p.get("flow_id"),
-                        "Source": p.get("src_ip"),
-                        "Destination": p.get("dst_ip"),
-                        "Model top class": p.get("top_class"),
-                        "Top score": f"{float(p.get('top_score', 0.0)):.3f}",
-                        "All flagged classes": ", ".join(p.get("predicted_classes") or []) or "—",
-                        "Feature coverage": f"{float(p.get('feature_coverage', 0.0)) * 100:.0f}%",
-                    }
-                    for p in ranked[:display_limit]
-                ]
-                with panel("ml_predictions"):
-                    panel_header(
-                        "list",
-                        f"Top model-scored events ({display_limit} of {len(predictions)} scored)",
-                        "Advisory simulation scores only; deterministic heuristic alerts are not modified.",
-                    )
-                    render_table(
-                        [
-                            {"key": "Timestamp", "label": "Timestamp"},
-                            {"key": "Flow", "label": "Flow", "cls": "mono"},
-                            {"key": "Source", "label": "Source", "cls": "mono"},
-                            {"key": "Destination", "label": "Destination", "cls": "mono"},
-                            {"key": "Model top class", "label": "Model top class"},
-                            {"key": "Top score", "label": "Top score", "align": "num"},
-                            {"key": "All flagged classes", "label": "All flagged classes", "cls": "wrap"},
-                            {"key": "Feature coverage", "label": "Feature coverage", "align": "num"},
-                        ],
-                        prediction_rows,
-                        max_height=320,
-                        empty_text="No model-scored events available.",
-                    )
-                with st.expander("Inspect per-class model scores for one event"):
-                    inspect_index = st.selectbox(
-                        "Model-scored event",
-                        range(len(predictions)),
-                        format_func=lambda i: (
-                            f"{predictions[i].get('flow_id')} · "
-                            f"{predictions[i].get('timestamp')} · "
-                            f"top={predictions[i].get('top_class')} "
-                            f"({predictions[i].get('top_score')})"
-                        ),
-                        key="ml_inspect_index",
-                    )
-                    chosen = predictions[inspect_index]
-                    score_table = [
-                        {
-                            "Threat class": threat_class,
-                            "Model score": f"{float(chosen.get('scores', {}).get(threat_class, 0.0)):.3f}",
-                            "Threshold": f"{float(scoring.get('thresholds', {}).get(threat_class) or 0.0):.3f}",
-                            "Flagged": "yes" if threat_class in (chosen.get("predicted_classes") or []) else "no",
-                        }
-                        for threat_class in THREAT_ORDER
-                    ]
-                    render_table(
-                        [
-                            {"key": "Threat class", "label": "Threat class"},
-                            {"key": "Model score", "label": "Model score", "align": "num"},
-                            {"key": "Threshold", "label": "Threshold", "align": "num"},
-                            {"key": "Flagged", "label": "Flagged"},
-                        ],
-                        score_table,
-                        max_height=260,
-                    )
-                    st.caption(
-                        f"Top: `{chosen.get('top_class')}` · flagged classes: "
-                        f"{chosen.get('predicted_classes') or []} · semantics: "
-                        f"`{scoring.get('confidence_semantics', 'unknown')}` · "
-                        f"feature coverage: `{chosen.get('feature_coverage')}`"
-                    )
-            st.download_button(
-                "Download simulation report JSON",
-                data=json.dumps(report, indent=2, sort_keys=True),
-                file_name="diodeguard_ml_simulation_report.json",
-                mime="application/json",
-                icon=":material/download:",
-                key="download_ml_report",
-            )
+    st.caption(
+        "Retrain or evaluate offline via CLI: "
+        "`python scripts/train_models.py --output-dir models_bundle`"
+    )
 
 # ------------------------------------------------------------------ Benchmark & Safety
 with tab_benchmark:
@@ -2540,13 +2694,18 @@ with tab_benchmark:
                 )
         report = st.session_state.benchmark_report
         if report:
-            bench_cols = st.columns(4)
-            bench_cols[0].metric("Events/sec", f"{report.get('events_per_second')}")
-            bench_cols[1].metric(
-                "p95 latency (ms)", f"{report.get('event_processing_latency_ms_p95')}"
+            bench_items = [
+                ("Events/sec", report.get("events_per_second")),
+                ("p95 latency (ms)", report.get("event_processing_latency_ms_p95")),
+                ("Represented Mbps", report.get("represented_mbps")),
+                ("Peak memory (KB)", report.get("peak_memory_kb")),
+            ]
+            bench_html = "".join(
+                f'<div class="dg-mini-metric"><div class="dg-mini-metric-label">{esc(lbl)}</div>'
+                f'<div class="dg-mini-metric-value">{esc(val)}</div></div>'
+                for lbl, val in bench_items
             )
-            bench_cols[2].metric("Represented Mbps", str(report.get("represented_mbps")))
-            bench_cols[3].metric("Peak memory (KB)", f"{report.get('peak_memory_kb')}")
+            st.markdown(f'<div class="dg-wrap-grid">{bench_html}</div>', unsafe_allow_html=True)
             with st.expander("Full benchmark report JSON", expanded=False):
                 render_json_block(report)
         else:
@@ -2559,42 +2718,83 @@ with tab_benchmark:
 
     st.markdown('<div style="height:14px"></div>', unsafe_allow_html=True)
     panel_header(
-        "shield-check",
-        "Safety boundary contract",
-        "Machine-enforced passive, read-only guarantees exposed by diodeguard.safety.",
+        "layers",
+        "End-to-end streaming architecture (one-way enclave)",
+        "Production traffic enters passively through a read-only copy. No return path ever exists.",
     )
-    safety_cols = st.columns(4)
-    safety_cards = [
-        ("Passive only", "passive_only", "lock", "No probes, handshakes, or return path."),
-        ("Read-only ingest", "read_only_ingest", "shield-check", "Inputs are never modified or blocked."),
-        ("No decryption", "no_decryption", "eye-off", "TLS/DNS metadata only; payload discarded."),
-        (
-            "LLM-independent core",
-            "core_detection_independent_of_llm",
-            "cpu",
-            "Copilot never drives detection.",
-        ),
+    _pipe_steps = [
+        ("Step 01", "Read-Only Ingest", "PCAP/pcapng, NetFlow, IPFIX, sFlow, Zeek, Suricata eve.json."),
+        ("Step 02", "Metadata & Features", "Event-time windows, sketches, Welford baselines, JA3/JA4/JA3S."),
+        ("Step 03", "6 Detectors + ML", "Deterministic rules + optional pure-Python calibrated bundles."),
+        ("Step 04", "Forensic Alerts", "SHA-256 prev_hash chain, MITRE tags, dedup, offline rule packs."),
+        ("Step 05", "SOC Console", "Monitor, 3-pane Wireshark view, triage feedback, health endpoint."),
     ]
-    for col, (title, key, icon_name, text) in zip(safety_cols, safety_cards):
-        with col:
-            st.markdown(
-                f'<div class="dg-card"><div class="dg-card-icon ok">{icon(icon_name, 16)}</div>'
-                f'<div><span class="dg-card-step">Control</span><h4>{esc(title)}</h4>'
-                f"<p>{esc(text)}</p>"
-                f'<p class="dg-card-meta">{esc(key)} = {esc(SAFETY.get(key))}</p></div></div>',
-                unsafe_allow_html=True,
-            )
-    with st.expander("Machine-readable safety summary"):
+    _pipe_html = "".join(
+        f'<div class="dg-pipe-step"><div class="dg-pipe-num">{esc(num)}</div>'
+        f'<div class="dg-pipe-title">{esc(title)}</div>'
+        f'<div class="dg-pipe-sub">{esc(desc)}</div></div>'
+        for num, title, desc in _pipe_steps
+    )
+    st.markdown(f'<div class="dg-pipeline-strip">{_pipe_html}</div>', unsafe_allow_html=True)
+
+    panel_header(
+        "shield-check",
+        "Safety Contract",
+        "Machine-enforced guarantees from diodeguard.safety.",
+    )
+    _safety_pills = [
+        ("passive_only", SAFETY.get("passive_only")),
+        ("read_only_ingest", SAFETY.get("read_only_ingest")),
+        ("no_decryption", SAFETY.get("no_decryption")),
+        ("no_active_probing", SAFETY.get("no_active_probing")),
+        ("no_inline_enforcement", SAFETY.get("no_inline_enforcement")),
+        ("llm_independent", SAFETY.get("core_detection_independent_of_llm")),
+    ]
+    _safety_pills_html = "".join(
+        f'<span class="dg-chip privacy">{esc(k)}={esc(v)}</span>'
+        for k, v in _safety_pills
+    )
+    st.markdown(f'<div class="dg-chip-row">{_safety_pills_html}</div>', unsafe_allow_html=True)
+    with st.expander("Machine-readable safety summary", expanded=False):
         render_json_block(SAFETY)
+
+    st.markdown('<div style="height:14px"></div>', unsafe_allow_html=True)
+    panel_header(
+        "lock",
+        "Forensic hash-chain verification",
+        "Checks SHA-256 prev_hash chaining across an append-only alert JSONL log (chain of custody).",
+    )
+    _chain_default = str(ROOT / "var" / "alerts_chained.jsonl")
+    _chain_input = st.text_input(
+        "Alert JSONL path to verify",
+        value=_chain_default if (ROOT / "var" / "alerts_chained.jsonl").is_file() else str(ROOT / "alerts.jsonl"),
+        key="chain_verify_path",
+    )
+    if st.button("Verify hash chain", key="btn_verify_chain", icon=":material/verified_user:"):
+        from diodeguard.alerts import verify_alert_chain as _verify_chain
+
+        _chain_res = _verify_chain(_chain_input)
+        if _chain_res.get("ok"):
+            st.success(
+                f"Chain intact: {_chain_res['records']} record(s) verified · "
+                f"last hash `{str(_chain_res.get('last_hash', ''))[:16]}…`"
+            )
+        else:
+            st.error(
+                f"Chain verification failed at record {_chain_res.get('tampered_at')}: "
+                f"{_chain_res.get('error', 'mismatch')}"
+            )
+
+    _ablation_path = ROOT / "var" / "reports" / "ablation.json"
+    if _ablation_path.is_file():
+        with st.expander("Rules vs. ML ablation report (var/reports/ablation.json)", expanded=False):
+            _ab_data = json.loads(_ablation_path.read_text(encoding="utf-8"))
+            render_json_block(_ab_data)
 
 # ------------------------------------------------------------------ footer
 st.markdown(
     '<div class="dg-footer">'
-    "<div><strong>DiodeGuard prototype</strong> · passive metadata only · synthetic replay and "
-    "simulation metrics are not field accuracy or production capacity.</div>"
-    f'<div class="dg-footer-flags">passive_only={SAFETY["passive_only"]} · '
-    f'no_decryption={SAFETY["no_decryption"]} · '
-    f'no_active_probing={SAFETY["no_active_probing"]}</div>'
+    "<div><strong>DiodeGuard</strong> · passive metadata-only monitor · local metrics are not field accuracy claims.</div>"
     "</div>",
     unsafe_allow_html=True,
 )

@@ -740,3 +740,75 @@ def test_cli_replays_ipfix_and_sflow_auto_detected(capsys, monkeypatch, tmp_path
     assert output.exists()
     assert '"input_format": "sflow"' in captured
     assert '"processed_events": 1' in captured
+
+
+def _tls_client_hello_payload(sni: str = "example.test") -> bytes:
+    host = sni.encode("ascii")
+    sni_data = struct.pack("!HBH", len(host) + 3, 0, len(host)) + host
+    sni_ext = struct.pack("!HH", 0x0000, len(sni_data)) + sni_data
+    versions_data = bytes([2]) + struct.pack("!H", 0x0304)
+    versions_ext = struct.pack("!HH", 0x002B, len(versions_data)) + versions_data
+    extensions = sni_ext + versions_ext
+    body = (
+        struct.pack("!H", 0x0303)
+        + b"\x00" * 32
+        + b"\x00"
+        + struct.pack("!HH", 2, 0x1301)
+        + b"\x01\x00"
+        + struct.pack("!H", len(extensions)) + extensions
+    )
+    handshake = b"\x01" + len(body).to_bytes(3, "big") + body
+    return b"\x16\x03\x01" + struct.pack("!H", len(handshake)) + handshake
+
+
+def _tls_server_hello_payload(cipher: int = 0x1301) -> bytes:
+    ext = struct.pack("!HHH", 0x002B, 2, 0x0304)  # supported_versions TLS 1.3
+    body = (
+        struct.pack("!H", 0x0303)
+        + b"\x22" * 32
+        + b"\x00"
+        + struct.pack("!HB", cipher, 0)
+        + struct.pack("!H", len(ext))
+        + ext
+    )
+    handshake = struct.pack("!B", 0x02) + len(body).to_bytes(3, "big") + body
+    return b"\x16\x03\x03" + struct.pack("!H", len(handshake)) + handshake
+
+
+def test_pcap_adapter_extracts_ja4_and_ja3s_metadata(tmp_path):
+    client_frame = _ethernet_ipv4_tcp(
+        bytes([198, 51, 100, 12]), bytes([203, 0, 113, 44]), 51234, 443,
+        _tls_client_hello_payload("c2.example.org"),
+    )
+    server_frame = _ethernet_ipv4_tcp(
+        bytes([203, 0, 113, 44]), bytes([198, 51, 100, 12]), 443, 51234,
+        _tls_server_hello_payload(),
+    )
+    pcap_path = tmp_path / "tls-pair.pcap"
+    _write_pcap(pcap_path, [(1700000000, client_frame), (1700000001, server_frame)])
+    events = list(PCAPAdapter(pcap_path).iter_events())
+    assert len(events) == 2
+    assert events[0]["tls_fingerprint"].startswith("ja3-")
+    assert events[0]["tls_ja4"].startswith("t13d")
+    assert events[0]["tls_sni"] == "c2.example.org"
+    assert events[1]["tls_ja3s"].startswith("ja3s-")
+    assert events[1]["tls_version"] == "TLS1.3"
+    assert "payload" not in events[0]
+    assert "payload" not in events[1]
+
+
+def test_pcap_adapter_extracts_quic_short_header_metadata_only(tmp_path):
+    # Short-header QUIC: header form bit 0 (0x00) + fixed bit 1 (0x40), >= 13 bytes
+    short_payload = bytes([0x43]) + b"\xaa" * 24
+    frame = _ethernet_ipv4_udp(
+        bytes([198, 51, 100, 19]), bytes([203, 0, 113, 49]), 54321, 443, short_payload,
+    )
+    pcap_path = tmp_path / "quic-short.pcap"
+    _write_pcap(pcap_path, [(1700000000, frame)])
+    events = list(PCAPAdapter(pcap_path).iter_events())
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == "quic"
+    assert ev["quic_packet_type"] == "short_header"
+    assert ev["tls_fingerprint"] == "quic-short-header"
+    assert "payload" not in ev

@@ -1,0 +1,38 @@
+# Optional Isolated Multi-Host Lab (Tier B)
+# Requires Docker / Docker Compose. Strictly air-gapped via `internal: true`.
+# DiodeGuard itself runs with `network_mode: none` and mounts the spool read-only (:ro).
+services:
+  traffic-lab:
+    image: python:3.12-slim
+    networks:
+      - diode_mirror
+    volumes:
+      - ..:/work:ro
+      - spool_vol:/spool
+    command: >
+      python /work/scripts/make_heavy_corpus.py
+      --output-dir /spool
+      --packets 20000
+
+  diodeguard-worker:
+    image: python:3.12-slim
+    network_mode: none
+    depends_on:
+      - traffic-lab
+    volumes:
+      - ..:/work:ro
+      - spool_vol:/var/spool:ro
+      - state_vol:/var/state
+    working_dir: /work
+    command: >
+      python scripts/run_worker.py
+      --config docs/runtime_config.example.json
+      --cycles 3
+
+networks:
+  diode_mirror:
+    internal: true
+
+volumes:
+  spool_vol:
+  state_vol:

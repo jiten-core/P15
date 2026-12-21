@@ -20,6 +20,15 @@ THREAT_CLASSES = (
 
 CONFIDENCE_SEMANTICS = "heuristic_score_uncalibrated"
 
+MITRE_ATTACK: dict[str, str] = {
+    "ddos": "T1498",
+    "reconnaissance": "T1046",
+    "c2_beaconing": "T1071",
+    "dga_dns_tunnelling": "T1568.002",
+    "encrypted_session_anomaly": "T1573",
+    "data_exfiltration": "T1048",
+}
+
 
 class EventValidationError(ValueError):
     """Raised when an input record cannot be normalized safely."""
@@ -112,6 +121,8 @@ class NormalizedEvent:
     query_name: str | None = None
     record_type: str | None = None
     tls_fingerprint: str | None = None
+    tls_ja4: str | None = None
+    tls_ja3s: str | None = None
     tls_version: str | None = None
     tls_sni: str | None = None
     tls_fingerprint_rare: bool | None = None
@@ -175,6 +186,12 @@ def normalize_event(raw: dict[str, Any], *, source_id: str | None = None) -> Nor
     tls_fingerprint = _optional_text(raw, "tls_fingerprint")
     if tls_fingerprint is None and tls_block is not None:
         tls_fingerprint = _optional_text(tls_block, "fingerprint")
+    tls_ja4 = _optional_text(raw, "tls_ja4")
+    if tls_ja4 is None and tls_block is not None:
+        tls_ja4 = _optional_text(tls_block, "ja4")
+    tls_ja3s = _optional_text(raw, "tls_ja3s")
+    if tls_ja3s is None and tls_block is not None:
+        tls_ja3s = _optional_text(tls_block, "ja3s")
     tls_version = _optional_text(raw, "tls_version")
     if tls_version is None and tls_block is not None:
         tls_version = _optional_text(tls_block, "version")
@@ -222,6 +239,8 @@ def normalize_event(raw: dict[str, Any], *, source_id: str | None = None) -> Nor
         query_name=query_name,
         record_type=record_type,
         tls_fingerprint=tls_fingerprint,
+        tls_ja4=tls_ja4,
+        tls_ja3s=tls_ja3s,
         tls_version=tls_version,
         tls_sni=_optional_text(raw, "tls_sni") or (tls_block.get("sni") if tls_block else None),
         tls_fingerprint_rare=rare,
@@ -265,6 +284,11 @@ class Alert:
     missing_fields: list[str] = field(default_factory=list)
     src_ip: str | None = None
     dst_ip: str | None = None
+    mitre_attack: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.mitre_attack is None:
+            self.mitre_attack = MITRE_ATTACK.get(self.threat_class)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

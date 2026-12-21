@@ -225,3 +225,91 @@ def test_tls_correlated_metadata_signals_trigger_without_payload():
     assert "timing_regularity" in signals
     assert "packet_size_variability" in signals
     assert match[0]["evidence_features"]["payload_decrypted"] is False
+
+
+def test_tls_ja4_and_ja3s_client_server_correlation():
+    from diodeguard.pipeline import PipelineConfig
+    p = StreamPipeline(config=PipelineConfig(suppression_seconds=0.0))
+    # ClientHello with JA4 + JA3
+    p.process({
+        "timestamp": _ts(0), "flow_id": "ch-1",
+        "src_ip": "198.51.100.88", "dst_ip": "203.0.113.88",
+        "src_port": 51000, "dst_port": 443, "protocol": "TCP",
+        "tls_fingerprint": "ja3-rare-client",
+        "tls_ja4": "t13d020300_aabbccddeeff_112233445566",
+        "tls_version": "TLS1.3",
+    })
+    # ServerHello from server -> client with JA3S + destination novelty
+    alerts = p.process({
+        "timestamp": _ts(1), "flow_id": "sh-1",
+        "src_ip": "203.0.113.88", "dst_ip": "198.51.100.88",
+        "src_port": 443, "dst_port": 51000, "protocol": "TCP",
+        "tls_ja3s": "ja3s-rare-server",
+        "tls_version": "TLS1.3",
+    })
+    match = [a for a in alerts if a["threat_class"] == "encrypted_session_anomaly"]
+    assert match
+    ev = match[0]["evidence_features"]
+    assert ev["tls_ja3s"] == "ja3s-rare-server"
+    assert ev["tls_correlated_client_fp"] == "t13d020300_aabbccddeeff_112233445566"
+    assert "client_server_pair_novelty" in ev["correlated_signals"]
+    assert ev["metadata_only"] is True
+    assert ev["payload_decrypted"] is False
+
+
+def test_ddos_suppresses_benign_single_source_non_syn_burst():
+    p = StreamPipeline()
+    alerts = []
+    for i in range(25):
+        alerts.extend(p.process({
+            "timestamp": f"2026-12-20T09:30:57.{i * 20:03d}Z",
+            "flow_id": f"https-{i}",
+            "src_ip": "198.51.100.42",
+            "dst_ip": "203.0.113.42",
+            "src_port": 54321,
+            "dst_port": 443,
+            "protocol": "TCP",
+            "bytes_out": 1200,
+            "packets": 1,
+            "syn": False,
+        }))
+    assert [a for a in alerts if a["threat_class"] == "ddos"] == []
+
+
+def test_ddos_detects_udp_reflection_and_ignores_low_rate_ntp():
+    benign = StreamPipeline()
+    benign_alerts = []
+    for i in range(4):
+        benign_alerts.extend(benign.process({
+            "timestamp": f"2026-12-20T10:00:{i * 10:02d}Z",
+            "flow_id": f"ntp-{i}",
+            "src_ip": "198.51.100.123",
+            "dst_ip": "203.0.113.10",
+            "src_port": 123,
+            "dst_port": 49152,
+            "protocol": "UDP",
+            "bytes_out": 90,
+            "bytes_in": 90,
+            "packets": 1,
+        }))
+    assert [a for a in benign_alerts if a["threat_class"] == "ddos"] == []
+
+    attack = StreamPipeline()
+    attack_alerts = []
+    for i in range(20):
+        attack_alerts.extend(attack.process({
+            "timestamp": f"2026-12-20T10:01:00.{i * 30:03d}Z",
+            "flow_id": f"refl-{i}",
+            "src_ip": f"198.51.100.{i + 1}",
+            "dst_ip": "203.0.113.100",
+            "src_port": 123,
+            "dst_port": 51000,
+            "protocol": "UDP",
+            "bytes_out": 18000,
+            "bytes_in": 200,
+            "packets": 12,
+        }))
+    ddos = [a for a in attack_alerts if a["threat_class"] == "ddos"]
+    assert ddos
+    assert ddos[0]["evidence_features"]["udp_reflection"] is True
+    assert ddos[0]["evidence_features"]["reflector_src_port"] == 123

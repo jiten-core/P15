@@ -9,6 +9,7 @@ from .jsonl import JSONLAdapter
 from .netflow import NetFlowAdapter, NetFlowVersionError
 from .pcap import PCAPAdapter
 from .sflow import SFlowAdapter
+from .suricata import SuricataEVEAdapter
 from .zeek import KNOWN_LOG_TYPES, ZEEK_TEXT_SUFFIXES, ZeekAdapter
 
 DEFAULT_SOURCE_IDS = {
@@ -18,6 +19,7 @@ DEFAULT_SOURCE_IDS = {
     "ipfix": "ipfix-replay",
     "sflow": "sflow-replay",
     "zeek": "zeek-replay",
+    "suricata": "suricata-eve",
 }
 
 PCAP_SUFFIXES = (".pcap", ".cap", ".pcapng")
@@ -82,6 +84,11 @@ def _sniff_text_format(path: Path) -> str | None:
                 declared = str(record.get("_path") or "").lower()
                 if declared in KNOWN_LOG_TYPES:
                     return "zeek"
+                eve_type = str(record.get("event_type") or "").lower()
+                if eve_type in ("alert", "tls", "flow", "dns") and (
+                    "dest_ip" in record or "proto" in record or isinstance(record.get("alert"), dict)
+                ):
+                    return "suricata"
             return None
         return None
     return None
@@ -142,9 +149,11 @@ def create_adapter(
         )
     if normalized == "zeek":
         return ZeekAdapter(path, source_id=resolved_source_id)
+    if normalized == "suricata":
+        return SuricataEVEAdapter(path, source_id=resolved_source_id)
     raise ValueError(
         f"unsupported adapter format {format!r}; "
-        "choose auto, jsonl, pcap (classic PCAP or pcapng), netflow, ipfix, sflow, or zeek"
+        "choose auto, jsonl, pcap (classic PCAP or pcapng), netflow, ipfix, sflow, zeek, or suricata"
     )
 
 
@@ -158,6 +167,7 @@ __all__ = [
     "IPFIXAdapter",
     "SFlowAdapter",
     "ZeekAdapter",
+    "SuricataEVEAdapter",
     "create_adapter",
     "detect_adapter_format",
 ]

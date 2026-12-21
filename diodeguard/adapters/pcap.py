@@ -119,6 +119,7 @@ def _parse_tls_client_hello(payload: bytes) -> dict[str, Any] | None:
     curves: list[int] = []
     formats: list[int] = []
     sni: str | None = None
+    alpn_proto: str | None = None
     supported_versions: list[int] = []
     if cursor + 2 <= len(handshake):
         ext_total = _read_u16(handshake, cursor)
@@ -135,6 +136,13 @@ def _parse_tls_client_hello(payload: bytes) -> dict[str, Any] | None:
                 try:
                     name_len = _read_u16(ext_data, 3)
                     sni = ext_data[5:5 + name_len].decode("ascii", errors="replace")
+                except Exception:
+                    pass
+            elif ext_type == 0x0010 and len(ext_data) >= 4 and alpn_proto is None:  # ALPN
+                try:
+                    proto_len = ext_data[2]
+                    if 3 + proto_len <= len(ext_data):
+                        alpn_proto = ext_data[3:3 + proto_len].decode("ascii", errors="replace")
                 except Exception:
                     pass
             elif ext_type == 0x002b and len(ext_data) >= 3:  # supported_versions
@@ -165,12 +173,75 @@ def _parse_tls_client_hello(payload: bytes) -> dict[str, Any] | None:
             digest = hashlib.md5(ja3.encode("ascii"), usedforsecurity=False).hexdigest()
         except TypeError:
             digest = hashlib.md5(ja3.encode("ascii")).hexdigest()
+        ja4_ver = {0x0304: "13", 0x0303: "12", 0x0302: "11", 0x0301: "10"}.get(version, "00")
+        ja4_sni = "d" if sni else "i"
+        ja4_c_cnt = f"{min(len(ciphers), 99):02d}"
+        ja4_e_cnt = f"{min(len(extensions), 99):02d}"
+        if alpn_proto and alpn_proto.isalnum():
+            ja4_alpn = f"{alpn_proto[0]}{alpn_proto[-1]}"
+        else:
+            ja4_alpn = "00"
+        sorted_ciphers = ",".join(f"{c:04x}" for c in sorted(ciphers))
+        sorted_exts = ",".join(f"{e:04x}" for e in sorted(extensions) if e not in (0x0000, 0x0010))
+        ja4_b = hashlib.sha256(sorted_ciphers.encode("ascii")).hexdigest()[:12] if sorted_ciphers else "000000000000"
+        ja4_c = hashlib.sha256(sorted_exts.encode("ascii")).hexdigest()[:12] if sorted_exts else "000000000000"
+        ja4 = f"t{ja4_ver}{ja4_sni}{ja4_c_cnt}{ja4_e_cnt}{ja4_alpn}_{ja4_b}_{ja4_c}"
         return {
             "tls_fingerprint": f"ja3-{digest}",
+            "tls_ja4": ja4,
             "tls_version": TLS_VERSIONS.get(version, f"0x{version:04x}"),
             "tls_sni": sni,
         }
     return None
+
+
+def _parse_tls_server_hello(payload: bytes) -> dict[str, Any] | None:
+    """Extract JA3S-style metadata from a TLS ServerHello without decryption."""
+    if len(payload) < 9 or payload[0] != 0x16:
+        return None
+    record_length = _read_u16(payload, 3)
+    handshake = payload[5:5 + record_length]
+    if len(handshake) < 4 or handshake[0] != 0x02:
+        return None
+    cursor = 4
+    if cursor + 34 > len(handshake):
+        return None
+    legacy_version = _read_u16(handshake, cursor)
+    cursor += 2 + 32
+    if cursor >= len(handshake):
+        return None
+    session_len = handshake[cursor]
+    cursor += 1 + session_len
+    if cursor + 3 > len(handshake):
+        return None
+    cipher_suite = _read_u16(handshake, cursor)
+    cursor += 2 + 1  # cipher_suite + compression_method
+    extensions: list[int] = []
+    supported_version: int | None = None
+    if cursor + 2 <= len(handshake):
+        ext_total = _read_u16(handshake, cursor)
+        cursor += 2
+        end = min(len(handshake), cursor + ext_total)
+        while cursor + 4 <= end:
+            ext_type = _read_u16(handshake, cursor)
+            ext_len = _read_u16(handshake, cursor + 2)
+            cursor += 4
+            ext_data = handshake[cursor:cursor + ext_len]
+            cursor += ext_len
+            if not _is_grease(ext_type):
+                extensions.append(ext_type)
+            if ext_type == 0x002b and len(ext_data) >= 2:
+                supported_version = _read_u16(ext_data, 0)
+    version = supported_version if supported_version is not None else legacy_version
+    ja3s = f"{legacy_version},{cipher_suite},{'-'.join(str(e) for e in extensions)}"
+    try:
+        digest = hashlib.md5(ja3s.encode("ascii"), usedforsecurity=False).hexdigest()
+    except TypeError:
+        digest = hashlib.md5(ja3s.encode("ascii")).hexdigest()
+    return {
+        "tls_ja3s": f"ja3s-{digest}",
+        "tls_version": TLS_VERSIONS.get(version, f"0x{version:04x}"),
+    }
 
 
 QUIC_PACKET_TYPES = {0: "initial", 1: "0rtt", 2: "handshake", 3: "retry"}
@@ -204,6 +275,17 @@ def _parse_quic_long_header(payload: bytes) -> dict[str, Any] | None:
         "quic_version": str(version),
         "quic_packet_type": packet_type,
         "quic_dcid_len": dcid_len,
+    }
+
+
+def _parse_quic_short_header(payload: bytes) -> dict[str, Any] | None:
+    """Identify QUIC 1-RTT short-header metadata on UDP/443 without decryption."""
+    if len(payload) < 13 or (payload[0] & 0xC0) != 0x40:
+        return None
+    return {
+        "tls_fingerprint": "quic-short-header",
+        "tls_version": "QUIC",
+        "quic_packet_type": "short_header",
     }
 
 
@@ -333,7 +415,7 @@ def _parse_frame(frame: bytes, linktype: int) -> dict[str, Any] | None:
             event.update(dns_info)
             event["event_type"] = "dns"
     elif transport["transport_protocol"] == "TCP" and app_payload:
-        tls_info = _parse_tls_client_hello(app_payload)
+        tls_info = _parse_tls_client_hello(app_payload) or _parse_tls_server_hello(app_payload)
         if tls_info:
             event.update(tls_info)
     elif (
@@ -341,7 +423,7 @@ def _parse_frame(frame: bytes, linktype: int) -> dict[str, Any] | None:
         and app_payload
         and (dst_port == 443 or src_port == 443)
     ):
-        quic_info = _parse_quic_long_header(app_payload)
+        quic_info = _parse_quic_long_header(app_payload) or _parse_quic_short_header(app_payload)
         if quic_info:
             event.update(quic_info)
             event["event_type"] = "quic"

@@ -184,5 +184,7 @@ def test_jsonl_adapter_and_sink_roundtrip(tmp_path):
     with JSONLAlertSink(output) as sink:
         sink.write_many(alerts)
     loaded = load_alerts(output)
-    assert loaded == alerts
+    assert loaded[0]["prev_hash"] == "GENESIS"
+    assert loaded[1]["prev_hash"] != "GENESIS"
+    assert [{k: v for k, v in a.items() if k != "prev_hash"} for a in loaded] == alerts
     assert load_alerts(tmp_path / "missing.jsonl") == []

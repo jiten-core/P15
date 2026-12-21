@@ -214,9 +214,18 @@ def run_benchmark(
             raise FileNotFoundError(f"benchmark input does not exist: {path}")
         raw_bytes = path.read_bytes()
         digest = hashlib.sha256(raw_bytes).hexdigest()
-        source_lines = raw_bytes.decode("utf-8").splitlines()
         dataset_size_bytes = len(raw_bytes)
         input_label = str(path)
+        from .adapters import create_adapter, detect_adapter_format
+
+        detected_format = detect_adapter_format(path)
+        if detected_format == "jsonl":
+            source_lines = raw_bytes.decode("utf-8").splitlines()
+        else:
+            source_lines = [
+                json.dumps(ev, separators=(",", ":"))
+                for ev in create_adapter(path, source_id=source_id).iter_events()
+            ]
     else:
         source_lines = list(source)
         encoded_source = "\n".join(str(line) for line in source_lines).encode("utf-8")

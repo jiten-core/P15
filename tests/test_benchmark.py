@@ -110,3 +110,13 @@ def test_run_benchmark_handles_malformed_and_missing_capture_span():
     assert report["input_profile"]["bytes_missing_events"] == 1
     assert report["represented_mbps"] is None
     assert report["pipeline_metrics"]["malformed"] == 1
+
+
+def test_run_benchmark_supports_binary_pcap():
+    from pathlib import Path
+
+    wire_pcap = Path(__file__).resolve().parents[1] / "data" / "wire_demo.pcap"
+    report = run_benchmark(wire_pcap, measure_memory=False)
+    assert report["events"] == 71
+    assert report["events_per_second"] > 0
+    assert report["pipeline_metrics"]["malformed"] == 0

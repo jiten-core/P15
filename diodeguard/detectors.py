@@ -59,6 +59,9 @@ class Detector:
         )
 
 
+REFLECTOR_PORTS = frozenset({53, 123, 161, 389, 1900, 11211})
+
+
 class DDoSRollingDetector(Detector):
     detector_id = "ddos.rolling_window"
     threat_class = "ddos"
@@ -68,13 +71,44 @@ class DDoSRollingDetector(Detector):
         unique_sources = f.get("unique_sources") or 0
         flows_per_sec = f.get("flows_per_sec") or 0.0
         rate_change = f.get("rate_change_vs_baseline")
+        syn_ratio = f.get("syn_ratio") or 0.0
+        dst_1s = (f.get("ddos_windows") or {}).get("1s") or {}
+        dst_1s_sources = dst_1s.get("unique_sources")
+        burst_sources = dst_1s_sources if dst_1s_sources is not None else unique_sources
+        protocol_mix = f.get("protocol_mix") or {}
+        udp_dominant = float(protocol_mix.get("UDP", 0.0)) >= 0.8 or str(_get(event, "protocol") or "").upper() == "UDP"
+        src_port = _get(event, "src_port")
+        bytes_out = _get(event, "bytes_out")
+        bytes_in = _get(event, "bytes_in")
+        bytes_per_sec = f.get("bytes_per_sec") or 0.0
+        amp_like = (
+            bytes_out is not None
+            and float(bytes_out) >= 256.0
+            and (bytes_in is None or float(bytes_out) >= 4.0 * max(float(bytes_in), 1.0))
+        )
+        udp_reflection = (
+            udp_dominant
+            and src_port in REFLECTOR_PORTS
+            and amp_like
+            and (flows_per_sec >= 15.0 or bytes_per_sec >= 100_000.0)
+        )
         broad_source_burst = event_count >= 30 and unique_sources >= 20
-        rate_spike = flows_per_sec >= 20.0 and (rate_change is None or rate_change >= 3.0)
-        if not (broad_source_burst or rate_spike):
+        rate_spike = (
+            flows_per_sec >= 20.0
+            and (rate_change is None or rate_change >= 3.0)
+            and (
+                burst_sources >= 3
+                or syn_ratio >= 0.5
+                or (udp_dominant and flows_per_sec >= 100.0)
+            )
+        )
+        if not (broad_source_burst or rate_spike or udp_reflection):
             return None
         score = min(0.99, 0.55 + unique_sources / 200.0)
         if rate_spike:
             score = max(score, min(0.97, 0.62 + flows_per_sec / 200.0))
+        if udp_reflection:
+            score = max(score, 0.9)
         evidence = {
             "window_event_count": event_count,
             "unique_sources": unique_sources,
@@ -86,17 +120,23 @@ class DDoSRollingDetector(Detector):
             "protocol_mix": f.get("protocol_mix"),
             "top_destination_concentration": f.get("top_destination_concentration"),
             "syn_ratio": f.get("syn_ratio"),
+            "udp_reflection": udp_reflection,
+            "reflector_src_port": src_port if udp_reflection else None,
             "window_seconds": f.get("window_seconds"),
             "ddos_windows": f.get("ddos_windows"),
         }
+        explanation = (
+            f"UDP reflection/amplification pattern from reflector port {src_port} was observed "
+            "toward a single destination in the rolling metadata window."
+            if udp_reflection
+            else "High event volume with broad source diversity or a sharp flow-rate change "
+            "was observed in the rolling metadata window."
+        )
         return self._detect(
             confidence=score,
             severity="high",
             evidence=evidence,
-            explanation=(
-                "High event volume with broad source diversity or a sharp flow-rate change "
-                "was observed in the rolling metadata window."
-            ),
+            explanation=explanation,
         )
 
 
@@ -218,11 +258,14 @@ class EncryptedSessionDetector(Detector):
     threat_class = "encrypted_session_anomaly"
 
     def evaluate(self, event: Any, f: dict[str, Any]) -> Detection | None:
-        fingerprint = _get(event, "tls_fingerprint")
-        if not fingerprint:
+        fingerprint = _get(event, "tls_fingerprint") or _get(event, "tls_ja4")
+        ja4 = _get(event, "tls_ja4") or f.get("tls_ja4")
+        ja3s = _get(event, "tls_ja3s") or f.get("tls_ja3s")
+        if not fingerprint and not ja3s:
             return None
         explicit_rare = _get(event, "tls_fingerprint_rare") is True
-        first_seen = bool(f.get("tls_fingerprint_first_seen"))
+        first_seen = bool(f.get("tls_fingerprint_first_seen")) or bool(f.get("tls_ja3s_first_seen"))
+        pair_novel = bool(f.get("tls_client_server_pair_novel"))
         dest_novel = bool(f.get("destination_novel"))
         timing_cv = f.get("tls_timing_cv")
         timing_anomaly = (
@@ -234,6 +277,8 @@ class EncryptedSessionDetector(Detector):
         signals = []
         if explicit_rare or first_seen:
             signals.append("fingerprint_novelty")
+        if pair_novel:
+            signals.append("client_server_pair_novelty")
         if dest_novel:
             signals.append("destination_novelty")
         if timing_anomaly:
@@ -243,11 +288,17 @@ class EncryptedSessionDetector(Detector):
         if not explicit_rare and len(signals) < 3:
             return None
         prevalence = f.get("tls_fingerprint_prevalence")
+        if prevalence is None:
+            prevalence = f.get("tls_ja3s_prevalence")
         score = 0.78 if not explicit_rare else 0.68
         if explicit_rare and len(signals) >= 2:
             score += 0.05
         evidence = {
-            "tls_fingerprint": fingerprint,
+            "tls_fingerprint": fingerprint or ja3s,
+            "tls_ja4": ja4,
+            "tls_ja3s": ja3s,
+            "tls_correlated_client_fp": f.get("tls_correlated_client_fp"),
+            "tls_client_server_pair_novel": f.get("tls_client_server_pair_novel"),
             "tls_version": _get(event, "tls_version") or f.get("tls_version"),
             "tls_fingerprint_rare_flag": explicit_rare,
             "tls_fingerprint_seen_count": f.get("tls_fingerprint_seen_count"),

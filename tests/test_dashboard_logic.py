@@ -363,3 +363,111 @@ def test_replay_controller_metrics_history_behavior_series():
     assert len(fanout_points(history)) == 64
     assert len(beacon_points(history)) >= 1
     assert len(directional_bytes_points(history)) == 64
+
+
+def test_build_dissection_tree_dns_tls_quic_no_payload():
+    from dashboard.logic import build_dissection_tree
+
+    tls_row = {
+        "flow_id": "f-tls", "timestamp": "2026-12-20T10:00:00Z", "event_type": "flow",
+        "src_ip": "198.51.100.1", "dst_ip": "203.0.113.2", "src_port": 51000, "dst_port": 443,
+        "protocol": "TCP", "tls_version": "TLS1.3", "tls_sni": "edge.test",
+        "tls_fingerprint": "ja3-abc", "tls_ja4": "t13d020300_aa_bb", "tls_ja3s": "ja3s-xyz",
+    }
+    tree = build_dissection_tree(tls_row, [{"flow_id": "f-tls", "threat_class": "encrypted_session_anomaly"}])
+    assert tree["application"]["tls_ja4"] == "t13d020300_aa_bb"
+    assert tree["application"]["tls_ja3s"] == "ja3s-xyz"
+    assert tree["privacy"]["metadata_only"] is True
+    assert tree["privacy"]["payload_decrypted"] is False
+    assert tree["privacy"]["payload_bytes_stored"] == 0
+    assert len(tree["linked_alerts"]) == 1
+    assert "payload" not in tree["frame"]
+    assert "payload" not in tree["application"]
+
+    quic_tree = build_dissection_tree({
+        "flow_id": "f-q", "event_type": "quic", "quic_version": "1",
+        "quic_packet_type": "initial", "quic_dcid_len": 8,
+    })
+    assert "QUIC Metadata" in quic_tree["app_label"]
+    assert quic_tree["application"]["quic_dcid_len"] == 8
+
+    dns_tree = build_dissection_tree({
+        "flow_id": "f-d", "event_type": "dns", "query_name": "a.test", "record_type": "TXT",
+    })
+    assert "DNS Metadata" in dns_tree["app_label"]
+    assert dns_tree["application"]["record_type"] == "TXT"
+
+
+def test_follow_flow_series_computes_bidirectional_gaps_and_cv():
+    from dashboard.logic import follow_flow_series
+
+    history = [
+        {"flow_id": "p1", "epoch": 10.0, "timestamp": "t0", "src_ip": "198.51.100.1", "dst_ip": "203.0.113.8", "bytes_out": 500, "bytes_in": 0},
+        {"flow_id": "p2", "epoch": 11.0, "timestamp": "t1", "src_ip": "203.0.113.8", "dst_ip": "198.51.100.1", "bytes_out": 1200, "bytes_in": 0},
+        {"flow_id": "p3", "epoch": 12.0, "timestamp": "t2", "src_ip": "198.51.100.1", "dst_ip": "203.0.113.8", "bytes_out": 400, "bytes_in": 0},
+        {"flow_id": "other", "epoch": 12.5, "timestamp": "t3", "src_ip": "198.51.100.9", "dst_ip": "203.0.113.9", "bytes_out": 999, "bytes_in": 0},
+    ]
+    res = follow_flow_series(history, "198.51.100.1", "203.0.113.8")
+    assert res["count"] == 3
+    assert [p["signed_bytes"] for p in res["points"]] == [500.0, -1200.0, 400.0]
+    assert res["mean_gap_ms"] == 1000.0
+    assert res["gap_cv"] == 0.0
+    assert res["out_in_ratio"] == round(900.0 / 1200.0, 3)
+
+
+def test_threat_analysis_cards_top_talkers_and_peak_spike():
+    from dashboard.logic import peak_spike_annotation, threat_analysis_cards, top_talkers
+
+    history = [
+        {"epoch": 100.0, "timestamp": "2026-12-20T10:00:00Z", "src_ip": "198.51.100.1",
+         "dst_ip": "203.0.113.10", "protocol": "TCP", "syn": True, "source_entropy": 2.5,
+         "bytes_out": 5000, "bytes_in": 100, "source_port_fanout": 40, "source_host_fanout": 3},
+        {"epoch": 105.0, "timestamp": "2026-12-20T10:00:05Z", "src_ip": "198.51.100.2",
+         "dst_ip": "203.0.113.53", "protocol": "UDP", "event_type": "dns",
+         "query_name": "a8f3.test", "dns_query_entropy": 4.2, "dns_query_length": 28,
+         "bytes_out": 120, "bytes_in": 200},
+    ]
+    alerts = [
+        {"timestamp": "2026-12-20T10:00:00Z", "threat_class": "ddos", "severity": "high",
+         "src_ip": "198.51.100.1", "dst_ip": "203.0.113.10"},
+        {"timestamp": "2026-12-20T10:00:00Z", "threat_class": "ddos", "severity": "high",
+         "src_ip": "198.51.100.1", "dst_ip": "203.0.113.10"},
+        {"timestamp": "2026-12-20T10:00:05Z", "threat_class": "dga_dns_tunnelling", "severity": "medium",
+         "src_ip": "198.51.100.2", "dst_ip": "203.0.113.53"},
+    ]
+    cards = threat_analysis_cards(history, alerts)
+    assert len(cards) == 6
+    by_key = {c["key"]: c for c in cards}
+    assert by_key["ddos"]["alerts"] == 2
+    assert by_key["ddos"]["severity"] == "high"
+    assert by_key["dga_dns_tunnelling"]["alerts"] == 1
+    assert by_key["reconnaissance"]["metrics"][0][1] == "40"
+
+    talkers = top_talkers(history, alerts, limit=5)
+    assert talkers[0]["src_ip"] == "198.51.100.1"
+    assert talkers[0]["count"] == 2
+    assert talkers[0]["share_pct"] == 66.7
+
+    series = [
+        {"epoch": 100.0, "timestamp": "2026-12-20T10:00:00Z", "events_per_second": 12.0},
+        {"epoch": 105.0, "timestamp": "2026-12-20T10:00:05Z", "events_per_second": 2.0},
+    ]
+    peak = peak_spike_annotation(series, alerts)
+    assert peak["events_per_second"] == 12.0
+    assert peak["threat_class"] == "ddos"
+
+
+def test_sensor_badge_and_real_sensor_status(tmp_path):
+    from dashboard.logic import read_real_sensor_status, sensor_badge
+
+    assert sensor_badge({"detector_id": "ddos.rolling_window"}) == "DG"
+    assert sensor_badge({"sensor_sources": ["diodeguard", "zeek"]}) == "DG+Z"
+    assert sensor_badge({"sensor_sources": ["diodeguard", "suricata"]}) == "DG+S"
+    assert sensor_badge({"sensor_sources": ["diodeguard", "zeek", "suricata"]}) == "DG+Z+S"
+
+    statuses = read_real_sensor_status(tmp_path)
+    by_lbl = {s["label"]: s["value"] for s in statuses}
+    assert by_lbl["spool"] == "idle"
+    assert by_lbl["zeek"] == "not configured"
+    assert by_lbl["suricata"] == "not configured"
+    assert by_lbl["worker"] == "not configured"

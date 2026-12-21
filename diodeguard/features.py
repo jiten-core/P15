@@ -181,6 +181,8 @@ class RollingFeatures:
         self.by_dest: OrderedDict[tuple[Any, Any], dict[str, Any]] = OrderedDict()
         self.by_dns: OrderedDict[Any, dict[str, Any]] = OrderedDict()
         self.tls_fingerprints: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self.tls_ja3s_fingerprints: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self.tls_client_server_pairs: OrderedDict[tuple[Any, Any], dict[str, Any]] = OrderedDict()
         self.destinations: OrderedDict[tuple[Any, Any, Any], dict[str, Any]] = OrderedDict()
         self.dns_ngrams: OrderedDict[str, int] = OrderedDict()
 
@@ -388,8 +390,10 @@ class RollingFeatures:
             if dns_cutoff is not None:
                 self._prune_records(dns_state["records"], dns_cutoff)
 
-        # TLS fingerprint prevalence/state
-        fingerprint = event.get("tls_fingerprint")
+        # TLS fingerprint prevalence/state (JA3/JA4 client + JA3S server correlation)
+        fingerprint = event.get("tls_fingerprint") or event.get("tls_ja4")
+        ja4 = event.get("tls_ja4")
+        ja3s = event.get("tls_ja3s")
         fingerprint_seen_count = 0
         fingerprint_first_seen = None
         if fingerprint is not None:
@@ -408,6 +412,48 @@ class RollingFeatures:
                     self.tls_fingerprints.popitem(last=False)
                     self.evictions += 1
             self.total_tls_flows += 1
+            if src is not None and dst is not None:
+                self._evict_ttl(self.tls_client_server_pairs, ts, self.ttl_seconds)
+                self.tls_client_server_pairs[(src, dst)] = {
+                    "client_fp": ja4 or fingerprint,
+                    "last_seen": ts,
+                }
+                self.tls_client_server_pairs.move_to_end((src, dst))
+                while len(self.tls_client_server_pairs) > self.max_keys:
+                    self.tls_client_server_pairs.popitem(last=False)
+                    self.evictions += 1
+
+        ja3s_seen_count = 0
+        correlated_client_fp: str | None = None
+        pair_novel: bool | None = None
+        if ja3s is not None:
+            self._evict_ttl(self.tls_ja3s_fingerprints, ts, self.ttl_seconds)
+            existing_s = self.tls_ja3s_fingerprints.get(ja3s)
+            if existing_s is not None:
+                ja3s_seen_count = int(existing_s["count"])
+                existing_s["count"] = ja3s_seen_count + 1
+                existing_s["last_seen"] = max(float(existing_s["last_seen"]), ts)
+                self.tls_ja3s_fingerprints.move_to_end(ja3s)
+            else:
+                self.tls_ja3s_fingerprints[ja3s] = {"count": 1, "first_seen": ts, "last_seen": ts}
+                while len(self.tls_ja3s_fingerprints) > self.max_keys:
+                    self.tls_ja3s_fingerprints.popitem(last=False)
+                    self.evictions += 1
+            self.total_tls_flows += 1
+            if src is not None and dst is not None:
+                client_state = self.tls_client_server_pairs.get((dst, src))
+                if client_state is not None:
+                    correlated_client_fp = client_state.get("client_fp")
+                    pair_key = f"{correlated_client_fp}|{ja3s}"
+                    pair_novel = pair_key not in self.tls_ja3s_fingerprints
+                    self.tls_ja3s_fingerprints[pair_key] = {
+                        "count": int((self.tls_ja3s_fingerprints.get(pair_key) or {}).get("count", 0)) + 1,
+                        "first_seen": ts,
+                        "last_seen": ts,
+                    }
+                    while len(self.tls_ja3s_fingerprints) > self.max_keys:
+                        self.tls_ja3s_fingerprints.popitem(last=False)
+                        self.evictions += 1
         self.events.append((ts, src, dst, event.get("protocol")))
         if global_cutoff is not None:
             while self.events and self.events[0][0] < global_cutoff:
@@ -420,6 +466,14 @@ class RollingFeatures:
         snapshot["baseline_deviation"] = baseline_deviation
         snapshot["tls_fingerprint_seen_count"] = fingerprint_seen_count
         snapshot["tls_fingerprint_first_seen"] = fingerprint_seen_count == 0 and fingerprint is not None
+        snapshot["tls_ja4"] = ja4
+        snapshot["tls_ja3s"] = ja3s
+        snapshot["tls_ja3s_first_seen"] = ja3s_seen_count == 0 and ja3s is not None
+        snapshot["tls_ja3s_prevalence"] = (
+            round((ja3s_seen_count + 1) / max(1, self.total_tls_flows), 6) if ja3s is not None else None
+        )
+        snapshot["tls_correlated_client_fp"] = correlated_client_fp
+        snapshot["tls_client_server_pair_novel"] = pair_novel
         if fingerprint is not None:
             total = max(1, self.total_tls_flows)
             snapshot["tls_fingerprint_prevalence"] = round((fingerprint_seen_count + 1) / total, 6)
@@ -983,6 +1037,14 @@ class RollingFeatures:
                 {"key": key, "entry": dict(entry)}
                 for key, entry in self.tls_fingerprints.items()
             ],
+            "tls_ja3s_fingerprints": [
+                {"key": key, "entry": dict(entry)}
+                for key, entry in self.tls_ja3s_fingerprints.items()
+            ],
+            "tls_client_server_pairs": [
+                {"key": list(key), "entry": dict(entry)}
+                for key, entry in self.tls_client_server_pairs.items()
+            ],
             "destinations": [
                 {"key": list(key), "entry": dict(entry)}
                 for key, entry in self.destinations.items()
@@ -1062,6 +1124,12 @@ class RollingFeatures:
             }
         for item in payload.get("tls_fingerprints", []):
             features.tls_fingerprints[item.get("key")] = dict(item.get("entry") or {})
+        for item in payload.get("tls_ja3s_fingerprints", []):
+            features.tls_ja3s_fingerprints[item.get("key")] = dict(item.get("entry") or {})
+        for item in payload.get("tls_client_server_pairs", []):
+            key = tuple(item.get("key") or [])
+            if len(key) == 2:
+                features.tls_client_server_pairs[key] = dict(item.get("entry") or {})
         for item in payload.get("destinations", []):
             key = tuple(item.get("key") or [])
             features.destinations[key] = dict(item.get("entry") or {})

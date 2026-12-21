@@ -720,3 +720,49 @@ def test_run_worker_cli_preflight_locking_logging_and_graceful_wait(tmp_path, mo
     err = capsys.readouterr().err
     assert '"ok": false' in err
     assert not Path(bad_config.lock_path).exists()
+
+
+def test_advisory_mitigation_rule_pack_is_offline_only():
+    from diodeguard.exporters import build_mitigation_rule_pack, format_advisory_mitigation
+
+    alerts = [
+        {
+            "flow_id": "ddos-1",
+            "threat_class": "ddos",
+            "severity": "high",
+            "confidence": 0.91,
+            "src_ip": "198.51.100.10",
+            "dst_ip": "203.0.113.5",
+        },
+        {
+            "flow_id": "ddos-dup",
+            "threat_class": "ddos",
+            "severity": "high",
+            "confidence": 0.92,
+            "src_ip": "198.51.100.10",
+            "dst_ip": "203.0.113.5",
+        },
+        {
+            "flow_id": "c2-1",
+            "threat_class": "c2_beaconing",
+            "severity": "medium",
+            "confidence": 0.78,
+            "src_ip": "198.51.100.20",
+            "dst_ip": "203.0.113.99",
+        },
+    ]
+    rec = format_advisory_mitigation(alerts[0])
+    assert rec["advisory_only"] is True
+    assert rec["executed"] is False
+    assert rec["inline_enforcement"] is False
+    assert "nft add rule" in rec["suggested_nftables"]
+    assert "iptables -A FORWARD" in rec["suggested_iptables"]
+    assert "alert ip" in rec["suggested_suricata"]
+    assert "New-NetFirewallRule" in rec["suggested_windows_firewall"]
+
+    pack = build_mitigation_rule_pack(alerts)
+    assert pack["advisory_only"] is True
+    assert pack["executed"] is False
+    assert pack["rule_count"] == 2
+    assert "sid:9000001" in pack["suricata_rules"]
+    assert "sid:9000002" in pack["suricata_rules"]

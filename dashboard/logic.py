@@ -234,12 +234,19 @@ class ReplayController:
             "dst_port": getattr(event, "dst_port", None) if getattr(event, "dst_port", None) is not None else raw.get("dst_port"),
             "protocol": getattr(event, "protocol", None) or raw.get("protocol"),
             "tls_fingerprint": getattr(event, "tls_fingerprint", None) or raw.get("tls_fingerprint"),
+            "tls_ja4": getattr(event, "tls_ja4", None) or raw.get("tls_ja4"),
+            "tls_ja3s": getattr(event, "tls_ja3s", None) or raw.get("tls_ja3s"),
             "tls_version": getattr(event, "tls_version", None) or raw.get("tls_version"),
             "tls_sni": getattr(event, "tls_sni", None) or raw.get("tls_sni"),
+            "quic_version": getattr(event, "quic_version", None) or raw.get("quic_version"),
+            "quic_packet_type": getattr(event, "quic_packet_type", None) or raw.get("quic_packet_type"),
+            "quic_dcid_len": getattr(event, "quic_dcid_len", None) if getattr(event, "quic_dcid_len", None) is not None else raw.get("quic_dcid_len"),
             "query_name": getattr(event, "query_name", None) or raw.get("query_name"),
             "record_type": getattr(event, "record_type", None) or raw.get("record_type"),
             "tcp_flags": getattr(event, "tcp_flags", None) or raw.get("tcp_flags"),
             "syn": getattr(event, "syn", None) if getattr(event, "syn", None) is not None else raw.get("syn"),
+            "direction": getattr(event, "direction", None) or raw.get("direction"),
+            "duration_ms": getattr(event, "duration_ms", None) if getattr(event, "duration_ms", None) is not None else raw.get("duration_ms"),
             "bytes_out": getattr(event, "bytes_out", raw.get("bytes_out")),
             "bytes_in": getattr(event, "bytes_in", raw.get("bytes_in")),
             "packets": getattr(event, "packets", raw.get("packets")),
@@ -621,3 +628,465 @@ def passive_file_signature(path: str | Path, label: str = "") -> tuple[Any, ...]
         return (resolved, label, stat.st_size, stat.st_mtime_ns)
     except OSError:
         return (resolved, label, None, None)
+
+
+def build_dissection_tree(
+    row: dict[str, Any],
+    alerts: Iterable[dict[str, Any]] = (),
+) -> dict[str, Any]:
+    """Build a Wireshark-style metadata dissection tree with zero payload bytes."""
+    flow_id = row.get("flow_id")
+    matched = [a for a in alerts if flow_id is not None and a.get("flow_id") == flow_id]
+    event_type = str(row.get("event_type") or "flow").lower()
+
+    frame_layer = {
+        "flow_id": flow_id,
+        "timestamp": row.get("timestamp"),
+        "event_type": event_type,
+        "packets": row.get("packets"),
+        "bytes_out": row.get("bytes_out"),
+        "bytes_in": row.get("bytes_in"),
+        "duration_ms": row.get("duration_ms"),
+    }
+    ip_layer = {
+        "src_ip": row.get("src_ip"),
+        "dst_ip": row.get("dst_ip"),
+        "direction": row.get("direction"),
+    }
+    transport_layer = {
+        "protocol": row.get("protocol"),
+        "src_port": row.get("src_port"),
+        "dst_port": row.get("dst_port"),
+        "tcp_flags": row.get("tcp_flags"),
+        "syn": row.get("syn"),
+    }
+
+    app_label: str | None = None
+    app_layer: dict[str, Any] = {}
+    if event_type == "dns" or row.get("query_name"):
+        app_label = "DNS Metadata (Question only — no payload)"
+        app_layer = {
+            "query_name": row.get("query_name"),
+            "record_type": row.get("record_type"),
+            "dns_query_length": row.get("dns_query_length"),
+            "dns_query_entropy": row.get("dns_query_entropy"),
+        }
+    elif event_type == "quic" or row.get("quic_version") or row.get("quic_packet_type"):
+        app_label = "QUIC Metadata (Header only — Initial never decrypted)"
+        app_layer = {
+            "quic_version": row.get("quic_version"),
+            "quic_packet_type": row.get("quic_packet_type"),
+            "quic_dcid_len": row.get("quic_dcid_len"),
+            "tls_version": row.get("tls_version"),
+            "tls_fingerprint": row.get("tls_fingerprint"),
+        }
+    elif any(row.get(k) for k in ("tls_fingerprint", "tls_ja4", "tls_ja3s", "tls_sni")):
+        app_label = "TLS Metadata (Handshake only — JA3 / JA4 / JA3S / SNI)"
+        app_layer = {
+            "tls_version": row.get("tls_version"),
+            "tls_sni": row.get("tls_sni"),
+            "tls_fingerprint_ja3": row.get("tls_fingerprint"),
+            "tls_ja4": row.get("tls_ja4"),
+            "tls_ja3s": row.get("tls_ja3s"),
+        }
+
+    return {
+        "frame": frame_layer,
+        "network": ip_layer,
+        "transport": transport_layer,
+        "app_label": app_label,
+        "application": app_layer,
+        "privacy": {
+            "metadata_only": True,
+            "payload_decrypted": False,
+            "payload_bytes_stored": 0,
+        },
+        "linked_alerts": matched,
+    }
+
+
+def follow_flow_series(
+    history: Iterable[dict[str, Any]],
+    src_ip: Any,
+    dst_ip: Any,
+) -> dict[str, Any]:
+    """Build directional packet-size & inter-arrival timing metadata (SPLT-style).
+
+    Strictly metadata only — inspects timestamps and byte counts across both
+    directions of ``(src_ip, dst_ip)`` without any payload content.
+    """
+    endpoints = {str(src_ip or ""), str(dst_ip or "")}
+    if not src_ip or not dst_ip:
+        return {
+            "points": [],
+            "count": 0,
+            "total_bytes_out": 0.0,
+            "total_bytes_in": 0.0,
+            "out_in_ratio": None,
+            "mean_gap_ms": None,
+            "gap_cv": None,
+        }
+
+    matched: list[dict[str, Any]] = []
+    for row in history:
+        r_src = str(row.get("src_ip") or "")
+        r_dst = str(row.get("dst_ip") or "")
+        if {r_src, r_dst} == endpoints:
+            matched.append(row)
+
+    matched.sort(key=lambda r: (r.get("epoch") is None, r.get("epoch") or 0.0, str(r.get("timestamp") or "")))
+
+    points: list[dict[str, Any]] = []
+    gaps_ms: list[float] = []
+    total_out = 0.0
+    total_in = 0.0
+    prev_epoch: float | None = None
+    origin = str(src_ip)
+
+    for idx, row in enumerate(matched, start=1):
+        is_forward = str(row.get("src_ip") or "") == origin
+        b_out = float(row.get("bytes_out") or 0.0)
+        b_in = float(row.get("bytes_in") or 0.0)
+        if is_forward:
+            signed_size = b_out
+            total_out += b_out
+            total_in += b_in
+        else:
+            signed_size = -b_out if b_out > 0 else -b_in
+            total_in += b_out
+            total_out += b_in
+
+        epoch = row.get("epoch")
+        gap_ms: float | None = None
+        if isinstance(epoch, (int, float)) and prev_epoch is not None:
+            gap_ms = max(0.0, round((float(epoch) - prev_epoch) * 1000.0, 3))
+            gaps_ms.append(gap_ms)
+        if isinstance(epoch, (int, float)):
+            prev_epoch = float(epoch)
+
+        points.append({
+            "index": idx,
+            "timestamp": row.get("timestamp"),
+            "flow_id": row.get("flow_id"),
+            "direction": "→" if is_forward else "←",
+            "signed_bytes": signed_size,
+            "bytes_abs": abs(signed_size),
+            "gap_ms": gap_ms,
+        })
+
+    mean_gap: float | None = None
+    gap_cv: float | None = None
+    if gaps_ms:
+        mean_gap = sum(gaps_ms) / len(gaps_ms)
+        if mean_gap > 0 and len(gaps_ms) >= 2:
+            variance = sum((g - mean_gap) ** 2 for g in gaps_ms) / len(gaps_ms)
+            gap_cv = round((variance ** 0.5) / mean_gap, 4)
+        mean_gap = round(mean_gap, 3)
+
+    ratio = round(total_out / total_in, 3) if total_in > 0 else None
+    return {
+        "points": points,
+        "count": len(points),
+        "total_bytes_out": round(total_out, 1),
+        "total_bytes_in": round(total_in, 1),
+        "out_in_ratio": ratio,
+        "mean_gap_ms": mean_gap,
+        "gap_cv": gap_cv,
+    }
+
+
+def threat_analysis_cards(
+    history: Iterable[dict[str, Any]],
+    alerts: Iterable[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Compute live metrics for the 6 monochrome Threat Analysis mini-cards."""
+    hist = list(history)
+    als = list(alerts)
+    by_class: dict[str, list[dict[str, Any]]] = {}
+    for a in als:
+        by_class.setdefault(str(a.get("threat_class") or ""), []).append(a)
+
+    # DDoS stats
+    syn_count = sum(1 for r in hist if r.get("syn") is True)
+    tcp_count = sum(1 for r in hist if str(r.get("protocol") or "").upper() == "TCP")
+    syn_pct = f"{(100.0 * syn_count / tcp_count):.0f}%" if tcp_count else "0%"
+    max_src_ent = max((float(r["source_entropy"]) for r in hist if r.get("source_entropy") is not None), default=0.0)
+    uniq_srcs = len({r.get("src_ip") for r in hist if r.get("src_ip")})
+
+    # C2 stats
+    cvs = [float(r["pair_interarrival_cv"]) for r in hist if r.get("pair_interarrival_cv")]
+    means = [float(r["pair_interarrival_mean_s"]) for r in hist if r.get("pair_interarrival_mean_s")]
+    c2_pairs = len({(r.get("src_ip"), r.get("dst_ip")) for r in by_class.get("c2_beaconing", [])})
+
+    # DNS stats
+    dns_rows = [r for r in hist if str(r.get("event_type") or "").lower() == "dns" or r.get("query_name")]
+    dns_ents = [float(r["dns_query_entropy"]) for r in dns_rows if r.get("dns_query_entropy") is not None]
+    dns_lens = [float(r["dns_query_length"]) for r in dns_rows if r.get("dns_query_length") is not None]
+
+    # TLS / QUIC stats
+    ja3_set = {r.get("tls_fingerprint") for r in hist if r.get("tls_fingerprint") and str(r.get("event_type") or "") != "quic"}
+    ja4_set = {r.get("tls_ja4") for r in hist if r.get("tls_ja4")}
+    ja3s_set = {r.get("tls_ja3s") for r in hist if r.get("tls_ja3s")}
+    quic_count = sum(1 for r in hist if str(r.get("event_type") or "").lower() == "quic" or r.get("quic_packet_type"))
+
+    # Recon stats
+    max_port_fanout = max((int(r["source_port_fanout"]) for r in hist if r.get("source_port_fanout") is not None), default=0)
+    max_host_fanout = max((int(r["source_host_fanout"]) for r in hist if r.get("source_host_fanout") is not None), default=0)
+
+    # Exfil stats
+    total_out = sum(float(r["bytes_out"]) for r in hist if isinstance(r.get("bytes_out"), (int, float)))
+    total_in = sum(float(r["bytes_in"]) for r in hist if isinstance(r.get("bytes_in"), (int, float)))
+    exfil_ratios = []
+    for r in hist:
+        bo = r.get("bytes_out")
+        bi = r.get("bytes_in")
+        if isinstance(bo, (int, float)) and isinstance(bi, (int, float)) and bi > 0:
+            exfil_ratios.append(bo / bi)
+    max_ratio = f"{max(exfil_ratios):.1f} : 1" if exfil_ratios else "n/a"
+
+    def _sample(vals: list[float], cap: int = 24) -> list[float]:
+        if not vals:
+            return []
+        if len(vals) <= cap:
+            return [round(float(v), 4) for v in vals]
+        step = len(vals) / cap
+        return [round(float(vals[int(i * step)]), 4) for i in range(cap)]
+
+    # Real sparkline series (strictly derived from loaded capture/alerts, max 24 pts)
+    ddos_spark = _sample([float(p["events_per_second"]) for p in rate_series(hist, bucket_seconds=5.0)])
+    c2_spark = _sample([float(r.get("pair_interarrival_mean_s") or 0.0) for r in hist[-48:] if r.get("pair_interarrival_mean_s")])
+    dns_spark = _sample([float(r.get("dns_query_entropy") or 0.0) for r in dns_rows])
+    tls_rows = [
+        r for r in hist
+        if r.get("tls_fingerprint") or r.get("tls_ja4") or r.get("tls_ja3s") or str(r.get("event_type") or "").lower() == "quic"
+    ]
+    tls_spark = _sample([float(r.get("bytes_out") or 0.0) for r in tls_rows])
+    scan_spark = _sample([float(r.get("source_port_fanout") or 0.0) for r in hist])
+    exfil_spark = _sample([float(r.get("bytes_out") or 0.0) for r in hist])
+
+    def _top_sev(cls_name: str) -> str:
+        items = by_class.get(cls_name, [])
+        for sev in ("critical", "high", "medium", "low"):
+            if any(str(x.get("severity") or "").lower() == sev for x in items):
+                return sev
+        return "none"
+
+    return [
+        {
+            "key": "ddos",
+            "title": "DDoS Analysis",
+            "alerts": len(by_class.get("ddos", [])),
+            "severity": _top_sev("ddos"),
+            "mitre": "T1498",
+            "spark_kind": "area",
+            "spark_points": ddos_spark,
+            "metrics": [
+                ("SYN ratio", syn_pct),
+                ("Max src entropy", f"{max_src_ent:.2f}"),
+                ("Active sources", f"{uniq_srcs:,}"),
+            ],
+        },
+        {
+            "key": "c2_beaconing",
+            "title": "C2 Beaconing",
+            "alerts": len(by_class.get("c2_beaconing", [])),
+            "severity": _top_sev("c2_beaconing"),
+            "mitre": "T1071",
+            "spark_kind": "bars",
+            "spark_points": c2_spark,
+            "metrics": [
+                ("Avg interval", f"{(sum(means) / len(means)):.1f} s" if means else "n/a"),
+                ("Min CV", f"{min(cvs):.3f}" if cvs else "n/a"),
+                ("Beacon pairs", f"{c2_pairs:,}"),
+            ],
+        },
+        {
+            "key": "dga_dns_tunnelling",
+            "title": "DGA / DNS Tunnelling",
+            "alerts": len(by_class.get("dga_dns_tunnelling", [])),
+            "severity": _top_sev("dga_dns_tunnelling"),
+            "mitre": "T1568.002",
+            "spark_kind": "bars",
+            "spark_points": dns_spark,
+            "metrics": [
+                ("Max entropy", f"{max(dns_ents):.2f}" if dns_ents else "n/a"),
+                ("Avg query len", f"{(sum(dns_lens) / len(dns_lens)):.1f}" if dns_lens else "n/a"),
+                ("DNS events", f"{len(dns_rows):,}"),
+            ],
+        },
+        {
+            "key": "encrypted_session_anomaly",
+            "title": "Encrypted (TLS / QUIC)",
+            "alerts": len(by_class.get("encrypted_session_anomaly", [])),
+            "severity": _top_sev("encrypted_session_anomaly"),
+            "mitre": "T1573",
+            "spark_kind": "dots",
+            "spark_points": tls_spark,
+            "metrics": [
+                ("JA3 / JA4", f"{len(ja3_set)} / {len(ja4_set)}"),
+                ("JA3S servers", f"{len(ja3s_set):,}"),
+                ("QUIC flows", f"{quic_count:,}"),
+            ],
+        },
+        {
+            "key": "reconnaissance",
+            "title": "Port Scanning",
+            "alerts": len(by_class.get("reconnaissance", [])),
+            "severity": _top_sev("reconnaissance"),
+            "mitre": "T1046",
+            "spark_kind": "bars",
+            "spark_points": scan_spark,
+            "metrics": [
+                ("Max port fan-out", f"{max_port_fanout:,}"),
+                ("Max host fan-out", f"{max_host_fanout:,}"),
+                ("Alerts", f"{len(by_class.get('reconnaissance', [])):,}"),
+            ],
+        },
+        {
+            "key": "data_exfiltration",
+            "title": "Data Exfiltration",
+            "alerts": len(by_class.get("data_exfiltration", [])),
+            "severity": _top_sev("data_exfiltration"),
+            "mitre": "T1048",
+            "spark_kind": "area",
+            "spark_points": exfil_spark,
+            "metrics": [
+                ("Max Out/In", max_ratio),
+                ("Bytes out", f"{total_out:,.0f}"),
+                ("Bytes in", f"{total_in:,.0f}"),
+            ],
+        },
+    ]
+
+
+def top_talkers(
+    history: Iterable[dict[str, Any]],
+    alerts: Iterable[dict[str, Any]] = (),
+    *,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """Rank top source IPs by alert count (when present) or event share."""
+    source_rows = list(alerts) if any(a.get("src_ip") for a in alerts) else list(history)
+    counts = Counter(str(r.get("src_ip")) for r in source_rows if r.get("src_ip"))
+    total = sum(counts.values())
+    if not total:
+        return []
+    return [
+        {
+            "src_ip": ip,
+            "count": count,
+            "share_pct": round(100.0 * count / total, 1),
+        }
+        for ip, count in counts.most_common(limit)
+    ]
+
+
+def peak_spike_annotation(
+    series: list[dict[str, Any]],
+    alerts: Iterable[dict[str, Any]] = (),
+) -> dict[str, Any] | None:
+    """Return the peak traffic-rate point paired with the closest threat class."""
+    if not series:
+        return None
+    peak = max(series, key=lambda p: float(p.get("events_per_second") or 0.0))
+    peak_epoch = peak.get("epoch")
+    matched_class = None
+    best_dist = float("inf")
+    from diodeguard.schema import parse_timestamp
+    for a in alerts:
+        ts = a.get("timestamp")
+        if peak_epoch is not None and isinstance(ts, str):
+            try:
+                ep = parse_timestamp(ts)
+            except Exception:  # noqa: BLE001
+                continue
+            dist = abs(ep - float(peak_epoch))
+            if dist < best_dist:
+                best_dist = dist
+                matched_class = a.get("threat_class")
+    return {
+        "timestamp": peak.get("timestamp"),
+        "events_per_second": peak.get("events_per_second"),
+        "threat_class": matched_class,
+    }
+
+
+def sensor_badge(alert: dict[str, Any]) -> str:
+    """Return compact real multi-sensor badge (DG / DG+Z / DG+S / DG+Z+S)."""
+    sources = [str(s).lower() for s in (alert.get("sensor_sources") or []) if s]
+    if not sources:
+        det = str(alert.get("detector_id") or "").lower()
+        src = str(alert.get("source_id") or "").lower()
+        if det.startswith("suricata"):
+            sources = ["suricata"]
+        elif "zeek" in src or det.startswith("zeek"):
+            sources = ["zeek"]
+        else:
+            sources = ["diodeguard"]
+    parts: list[str] = []
+    if any("diodeguard" in s for s in sources):
+        parts.append("DG")
+    if any("zeek" in s for s in sources):
+        parts.append("Z")
+    if any("suricata" in s for s in sources):
+        parts.append("S")
+    return "+".join(parts) if parts else "DG"
+
+
+def read_real_sensor_status(root: str | Path) -> list[dict[str, str]]:
+    """Read honest local sensor/worker state without fabricating live metrics."""
+    base = Path(root)
+    items: list[dict[str, str]] = []
+
+    spool_dir = base / "var" / "spool"
+    spool_files = [
+        p for p in spool_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in (".pcap", ".pcapng", ".cap", ".log", ".zeek", ".jsonl", ".nf", ".ipfix", ".sflow")
+    ] if spool_dir.is_dir() else []
+    zeek_files = [p for p in spool_files if p.suffix.lower() in (".log", ".zeek")]
+    suri_eve = base / "var" / "corpus" / "heavy_suricata_eve.json"
+    health_path = base / "var" / "state" / "health.json"
+
+    items.append({
+        "label": "spool",
+        "value": f"{len(spool_files)} file(s)" if spool_files else "idle",
+        "tone": "ok" if spool_files else "",
+    })
+    items.append({
+        "label": "zeek",
+        "value": f"{len(zeek_files)} log(s)" if zeek_files else "not configured",
+        "tone": "ok" if zeek_files else "",
+    })
+    items.append({
+        "label": "suricata",
+        "value": "eve ready" if suri_eve.is_file() else "not configured",
+        "tone": "ok" if suri_eve.is_file() else "",
+    })
+
+    if health_path.is_file():
+        try:
+            payload = json.loads(health_path.read_text(encoding="utf-8"))
+            dropped = int(((payload.get("metrics") or {}).get("pipeline") or {}).get("dropped_events", 0))
+            degraded = bool(payload.get("degraded", False))
+            items.append({
+                "label": "worker",
+                "value": f"{dropped} dropped",
+                "tone": "warn" if degraded else "ok",
+            })
+        except Exception:
+            items.append({"label": "worker", "value": "unreadable", "tone": "warn"})
+    else:
+        items.append({"label": "worker", "value": "not configured", "tone": ""})
+
+    try:
+        import shutil as _sh
+        usage = _sh.disk_usage(base)
+        pct_free = round(100.0 * usage.free / max(usage.total, 1), 0)
+        items.append({
+            "label": "disk",
+            "value": f"{pct_free:.0f}% free",
+            "tone": "ok" if pct_free >= 10 else "warn",
+        })
+    except Exception:
+        items.append({"label": "disk", "value": "n/a", "tone": ""})
+    return items

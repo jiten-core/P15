@@ -50,6 +50,103 @@ def _event_time(alert: dict[str, Any]) -> str:
     return _cef_extension(timestamp)
 
 
+def _rule_ip(value: Any) -> str:
+    text = str(value).strip() if value is not None else ""
+    return text if text and not any(ch in text for ch in (" ", ";", "\n", "\r", "|")) else "any"
+
+
+def format_advisory_mitigation(alert: dict[str, Any]) -> dict[str, Any]:
+    """Build a read-only, offline mitigation recommendation for operator review.
+
+    DiodeGuard never executes blocks or pushes commands across the one-way boundary.
+    """
+    src_ip = _rule_ip(alert.get("src_ip"))
+    dst_ip = _rule_ip(alert.get("dst_ip"))
+    threat_class = str(alert.get("threat_class") or "unknown")
+    severity = str(alert.get("severity") or "medium")
+    flow_id = str(alert.get("flow_id") or "")
+    target_ip = src_ip if threat_class in ("reconnaissance", "c2_beaconing", "dga_dns_tunnelling") else dst_ip
+    if threat_class == "ddos":
+        nft_rule = f"nft add rule inet filter forward ip daddr {dst_ip} limit rate over 100/second drop"
+        iptables_rule = f"iptables -A FORWARD -d {dst_ip} -m limit --limit 100/s --limit-burst 200 -j ACCEPT && iptables -A FORWARD -d {dst_ip} -j DROP"
+    else:
+        nft_rule = f"nft add rule inet filter forward ip saddr {src_ip} ip daddr {dst_ip} drop"
+        iptables_rule = f"iptables -A FORWARD -s {src_ip} -d {dst_ip} -j DROP"
+    suricata_rule = (
+        f'alert ip {src_ip} any -> {dst_ip} any '
+        f'(msg:"DiodeGuard advisory {threat_class} [{severity}]"; '
+        f'flow:stateless; sid:9000001; rev:1;)'
+    )
+    windows_fw_rule = (
+        f'New-NetFirewallRule -DisplayName "DiodeGuard Advisory {threat_class} {flow_id}" '
+        f'-Direction Outbound -RemoteAddress {dst_ip if target_ip == dst_ip else src_ip} -Action Block'
+    )
+    return {
+        "advisory_only": True,
+        "executed": False,
+        "inline_enforcement": False,
+        "threat_class": threat_class,
+        "severity": severity,
+        "flow_id": flow_id,
+        "recommended_focus_ip": target_ip,
+        "suggested_nftables": nft_rule,
+        "suggested_iptables": iptables_rule,
+        "suggested_suricata": suricata_rule,
+        "suggested_windows_firewall": windows_fw_rule,
+        "note": (
+            "Offline operator recommendation only. DiodeGuard is strictly passive/read-only "
+            "and cannot block traffic or send commands back across a data diode."
+        ),
+    }
+
+
+def build_mitigation_rule_pack(alerts: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate deduplicated offline firewall/IDS rules from a list of alerts."""
+    seen_pairs: set[tuple[str, str, str]] = set()
+    nft_lines: list[str] = []
+    ipt_lines: list[str] = []
+    suricata_lines: list[str] = []
+    win_lines: list[str] = []
+    iocs: list[dict[str, Any]] = []
+    sid = 9000001
+    for alert in alerts:
+        rec = format_advisory_mitigation(alert)
+        src = _rule_ip(alert.get("src_ip"))
+        dst = _rule_ip(alert.get("dst_ip"))
+        key = (rec["threat_class"], src, dst)
+        if key in seen_pairs:
+            continue
+        seen_pairs.add(key)
+        nft_lines.append(rec["suggested_nftables"])
+        ipt_lines.append(rec["suggested_iptables"])
+        suricata_lines.append(
+            rec["suggested_suricata"].replace("sid:9000001", f"sid:{sid}")
+        )
+        win_lines.append(rec["suggested_windows_firewall"])
+        iocs.append({
+            "threat_class": rec["threat_class"],
+            "severity": rec["severity"],
+            "src_ip": src,
+            "dst_ip": dst,
+            "focus_ip": rec["recommended_focus_ip"],
+            "flow_id": rec["flow_id"],
+            "confidence": alert.get("confidence"),
+        })
+        sid += 1
+    header = "# DiodeGuard OFFLINE Advisory Mitigation Pack (NOT auto-executed; operator review required)"
+    return {
+        "advisory_only": True,
+        "executed": False,
+        "inline_enforcement": False,
+        "rule_count": len(iocs),
+        "iocs": iocs,
+        "nftables_script": "\n".join([header, *nft_lines]) + "\n",
+        "iptables_script": "\n".join([header, *ipt_lines]) + "\n",
+        "suricata_rules": "\n".join([header, *suricata_lines]) + "\n",
+        "windows_firewall_ps1": "\n".join([header, *win_lines]) + "\n",
+    }
+
+
 def alert_to_cef(alert: dict[str, Any]) -> str:
     """Render one alert as a local CEF line (no network transport)."""
     threat_class = alert.get("threat_class") or "unknown"

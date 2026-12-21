@@ -14,7 +14,7 @@ from .adapters.zeek import ZeekLogParser, ZeekParseState
 
 CHECKPOINT_VERSION = 1
 DEFAULT_FILE_PATTERNS = (
-    "*.jsonl", "*.ndjson", "*.log", "*.zeek",
+    "*.jsonl", "*.ndjson", "*.log", "*.zeek", "*eve*.json",
     "*.pcap", "*.cap", "*.pcapng",
     "*.nf", "*.netflow", "*.nfv5", "*.nfv9", "*.nfv10",
     "*.ipfix", "*.sflow", "*.sf",
