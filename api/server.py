@@ -55,6 +55,11 @@ def create_app() -> FastAPI:
     )
     app.state.dg = DiodeGuardAPIState()
 
+    @app.on_event("shutdown")
+    def _shutdown_live() -> None:
+        if hasattr(app.state.dg, "live"):
+            app.state.dg.live.stop()
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -212,7 +217,7 @@ def create_app() -> FastAPI:
                     multi_sensor_only=multi_sensor_only,
                 )
                 yield f"data: {json.dumps(payload, default=str)}\n\n"
-                await asyncio.sleep(0.9)
+                await asyncio.sleep(0.5)
 
         return StreamingResponse(
             event_gen(),

@@ -1,0 +1,324 @@
+"""Real-time passive metadata streamer via tshark (strictly OUTSIDE diodeguard/).
+
+Zero outbound sockets, zero packet injection, zero payload bytes, zero decryption.
+Auto-detects the currently UP network adapter (Wi-Fi, Ethernet, USB tethering/RNDIS)
+so the React SOC Monitor graph moves LIVE with actual network traffic in real time.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from datetime import datetime, timezone
+from pathlib import Path
+import shutil
+import subprocess
+import threading
+import time
+from typing import Any
+
+from diodeguard.pipeline import PipelineConfig, StreamPipeline
+
+
+def find_tshark() -> str | None:
+    found = shutil.which("tshark")
+    if found:
+        return found
+    for candidate in (
+        Path(r"D:\Wireshark\tshark.exe"),
+        Path(r"C:\Program Files\Wireshark\tshark.exe"),
+        Path(r"C:\Program Files (x86)\Wireshark\tshark.exe"),
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _get_up_adapter_names() -> list[str]:
+    """Ask Windows PowerShell which adapters are currently Status=Up."""
+    try:
+        proc = subprocess.run(
+            [
+                "powershell", "-NoProfile", "-Command",
+                "Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Select-Object -ExpandProperty Name",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        return [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    except Exception:
+        return []
+
+
+def find_dumpcap() -> str | None:
+    found = shutil.which("dumpcap")
+    if found:
+        return found
+    for candidate in (
+        Path(r"D:\Wireshark\dumpcap.exe"),
+        Path(r"C:\Program Files\Wireshark\dumpcap.exe"),
+        Path(r"C:\Program Files (x86)\Wireshark\dumpcap.exe"),
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def detect_live_interface(tshark_bin: str) -> tuple[str, str] | None:
+    """Return (interface_index, friendly_name) for the active UP network adapter."""
+    # Prefer dumpcap -D (returns in ~0.1s vs tshark -D which loads full dissectors).
+    list_bin = find_dumpcap() or tshark_bin
+    try:
+        proc = subprocess.run([list_bin, "-D"], capture_output=True, text=True, timeout=15, check=False)
+        listing = proc.stdout + proc.stderr
+    except Exception:
+        return None
+    entries: list[tuple[str, str, str]] = []
+    for line in listing.splitlines():
+        line = line.strip()
+        if not line or not line[0].isdigit() or "." not in line:
+            continue
+        idx, rest = line.split(".", 1)
+        idx = idx.strip()
+        low = rest.lower()
+        if "loopback" in low or "local area connection*" in low:
+            continue
+        friendly = rest
+        if "(" in rest and rest.endswith(")"):
+            friendly = rest.rsplit("(", 1)[1][:-1].strip()
+        entries.append((idx, friendly, low))
+
+    if not entries:
+        return None
+
+    up_names = [n.lower() for n in _get_up_adapter_names()]
+    for up in up_names:
+        for idx, friendly, _low in entries:
+            if friendly.lower() == up:
+                return idx, friendly
+    for up in up_names:
+        for idx, friendly, low in entries:
+            if up in low:
+                return idx, friendly
+    # Fallback: prefer Wi-Fi or Ethernet
+    for idx, friendly, low in entries:
+        if "wi-fi" in low or "ethernet" in low:
+            return idx, friendly
+    return entries[0][0], entries[0][1]
+
+
+def _iso_from_epoch(ep: float) -> str:
+    return datetime.fromtimestamp(ep, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+class LiveCaptureStream:
+    """Background daemon reading live packet metadata from tshark into StreamPipeline."""
+
+    def __init__(self, *, max_history: int = 400, window_seconds: int = 45) -> None:
+        self.lock = threading.RLock()
+        self.max_history = max_history
+        self.window_seconds = window_seconds
+        self.tshark_bin = find_tshark()
+        self.interface_id: str | None = None
+        self.interface_name: str = ""
+        self.running = False
+        self.error: str | None = None
+        self._proc: subprocess.Popen[str] | None = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._reset_state()
+
+    def _reset_state(self) -> None:
+        self.pipeline = StreamPipeline(
+            config=PipelineConfig(source_id="live-network", suppression_seconds=15.0)
+        )
+        self.history: deque[dict[str, Any]] = deque(maxlen=self.max_history)
+        self.alerts: deque[dict[str, Any]] = deque(maxlen=300)
+        self.rate_buckets: dict[int, dict[str, float]] = {}
+        self.total_packets = 0
+        self.total_bytes = 0.0
+        self.started_at = time.time()
+        self.last_packet_at: float | None = None
+        self.flow_seq = 0
+
+    def start(self) -> bool:
+        with self.lock:
+            if self.running:
+                return True
+            if not self.tshark_bin:
+                self.error = "tshark not found (install Wireshark)"
+                return False
+            picked = detect_live_interface(self.tshark_bin)
+            if not picked:
+                self.error = "no active network interface detected"
+                return False
+            self.interface_id, self.interface_name = picked
+            self.error = None
+            self._stop.clear()
+            self._reset_state()
+            self.running = True
+            self._thread = threading.Thread(target=self._run_loop, name="dg-live-tshark", daemon=True)
+            self._thread.start()
+            return True
+
+    def stop(self) -> None:
+        self._stop.set()
+        with self.lock:
+            self.running = False
+            proc = self._proc
+            self._proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                proc.kill()
+
+    def reset(self) -> None:
+        with self.lock:
+            self._reset_state()
+
+    def _run_loop(self) -> None:
+        cmd = [
+            self.tshark_bin or "tshark",
+            "-l", "-n",
+            "-i", self.interface_id or "1",
+            "-T", "fields",
+            "-E", "separator=\t",
+            "-e", "frame.time_epoch",
+            "-e", "ip.src",
+            "-e", "ip.dst",
+            "-e", "ipv6.src",
+            "-e", "ipv6.dst",
+            "-e", "tcp.srcport",
+            "-e", "tcp.dstport",
+            "-e", "udp.srcport",
+            "-e", "udp.dstport",
+            "-e", "frame.len",
+            "-e", "_ws.col.Protocol",
+            "-e", "tcp.flags.syn",
+            "-e", "dns.qry.name",
+            "-e", "dns.qry.type",
+            "-e", "tls.handshake.extensions_server_name",
+        ]
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+            )
+            with self.lock:
+                self._proc = proc
+        except Exception as exc:
+            with self.lock:
+                self.error = str(exc)
+                self.running = False
+            return
+
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if self._stop.is_set():
+                break
+            line = line.rstrip("\r\n")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) < 11:
+                continue
+            try:
+                ep = float(parts[0])
+            except ValueError:
+                ep = time.time()
+            src_ip = (parts[1] or parts[3] or "").split(",")[0].strip()
+            dst_ip = (parts[2] or parts[4] or "").split(",")[0].strip()
+            if not src_ip or not dst_ip:
+                continue
+            sport_s = (parts[5] or parts[7] or "").split(",")[0].strip()
+            dport_s = (parts[6] or parts[8] or "").split(",")[0].strip()
+            try:
+                frame_len = float((parts[9] or "0").split(",")[0])
+            except ValueError:
+                frame_len = 0.0
+            proto = (parts[10] or "IP").strip().upper()
+            syn_flag = parts[11].strip() in ("1", "True", "true") if len(parts) > 11 else False
+            dns_q = parts[12].split(",")[0].strip() if len(parts) > 12 and parts[12].strip() else None
+            dns_t = parts[13].split(",")[0].strip() if len(parts) > 13 and parts[13].strip() else None
+            tls_sni = parts[14].split(",")[0].strip() if len(parts) > 14 and parts[14].strip() else None
+
+            ev_type = "dns" if dns_q else ("quic" if "QUIC" in proto else "flow")
+            norm_proto = "TCP" if parts[5] or parts[6] else ("UDP" if parts[7] or parts[8] else proto[:6])
+            with self.lock:
+                self.flow_seq += 1
+                ev: dict[str, Any] = {
+                    "timestamp": _iso_from_epoch(ep),
+                    "flow_id": f"live-{self.flow_seq:06d}",
+                    "src_ip": src_ip,
+                    "dst_ip": dst_ip,
+                    "src_port": int(sport_s) if sport_s.isdigit() else None,
+                    "dst_port": int(dport_s) if dport_s.isdigit() else None,
+                    "protocol": norm_proto,
+                    "packets": 1,
+                    "bytes_out": frame_len,
+                    "bytes_in": 0.0,
+                    "syn": syn_flag,
+                    "tcp_flags": "SYN" if syn_flag else None,
+                    "event_type": ev_type,
+                    "query_name": dns_q,
+                    "record_type": dns_t,
+                    "tls_version": "QUIC" if "QUIC" in proto else ("TLS" if ("TLS" in proto or tls_sni) else None),
+                    "direction": "observed",
+                }
+                emitted = self.pipeline.process_safe(ev)
+                ev["alerts"] = len(emitted)
+                ev["epoch"] = ep
+                ev["tls_sni"] = tls_sni
+                self.history.append(ev)
+                for a in emitted:
+                    self.alerts.append(a)
+
+                sec = int(time.time())
+                bkt = self.rate_buckets.setdefault(sec, {"packets": 0.0, "bytes": 0.0})
+                bkt["packets"] += 1.0
+                bkt["bytes"] += frame_len
+                self.total_packets += 1
+                self.total_bytes += frame_len
+                self.last_packet_at = time.time()
+
+                # Prune old seconds beyond window_seconds + 5.
+                cutoff = sec - (self.window_seconds + 5)
+                stale = [k for k in self.rate_buckets if k < cutoff]
+                for k in stale:
+                    del self.rate_buckets[k]
+
+        with self.lock:
+            self.running = False
+
+    def rolling_rate_series(self) -> list[dict[str, Any]]:
+        """Return a continuous 1s-resolution array across the last window_seconds
+        so the Monitor graph smoothly scrolls LIVE every tick even on quiet links."""
+        now_sec = int(time.time())
+        with self.lock:
+            out: list[dict[str, Any]] = []
+            for s in range(now_sec - self.window_seconds + 1, now_sec + 1):
+                bkt = self.rate_buckets.get(s)
+                pkts = bkt["packets"] if bkt else 0.0
+                out.append({
+                    "timestamp": _iso_from_epoch(float(s)),
+                    "epoch": float(s),
+                    "events_per_second": pkts,
+                    "bytes_per_second": bkt["bytes"] if bkt else 0.0,
+                })
+            return out
+
+    def current_pps_and_mbps(self) -> tuple[float, float]:
+        now_sec = int(time.time())
+        with self.lock:
+            recent = [self.rate_buckets.get(s) for s in range(now_sec - 2, now_sec + 1)]
+            pkts = sum(b["packets"] for b in recent if b) / 3.0
+            bts = sum(b["bytes"] for b in recent if b) / 3.0
+            return round(pkts, 1), round((bts * 8.0) / 1_000_000.0, 3)

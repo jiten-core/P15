@@ -8,10 +8,13 @@ paths, replay cursor stepping, and local triage feedback in var/state/feedback.j
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import threading
 import time
 from typing import Any
+
+from api.live_capture import LiveCaptureStream, find_tshark
 
 from dashboard.logic import (
     ReplayController,
@@ -64,6 +67,15 @@ def _strip_payload_fields(obj: Any) -> Any:
 def discover_sources() -> list[dict[str, Any]]:
     """Return real local passive sources available in the repo/var allowlist."""
     sources: list[dict[str, Any]] = []
+    if find_tshark():
+        sources.append({
+            "id": "live_network",
+            "label": "Live Network",
+            "mode": "LIVE NETWORK",
+            "path": "tshark://auto-up",
+            "size_bytes": 0,
+            "filename": "live-stream",
+        })
     spool_dir = ROOT / "var" / "spool"
     spool_files = sorted(
         (p for p in spool_dir.glob("*.pcap*") if p.is_file()),
@@ -138,6 +150,7 @@ class DiodeGuardAPIState:
         self.running = False
         self.tick_events = 8
         self.tick_interval_s = 0.45
+        self.live = LiveCaptureStream()
         src = _pick_initial_source()
         self.active_source = src
         self.controller = ReplayController(
@@ -151,6 +164,22 @@ class DiodeGuardAPIState:
             self.controller.step(self.controller.total_events)
         self._ml_cache: dict[str, Any] | None = None
         self._last_ml_sig: tuple[Any, ...] | None = None
+        # Auto-start real-time live network streaming outside unit tests.
+        import sys as _sys
+        in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST")) or ("pytest" in _sys.modules)
+        if not in_pytest and os.environ.get("DIODEGUARD_AUTO_LIVE", "1") == "1":
+            if self.live.start():
+                self.active_source = {
+                    "id": "live_network",
+                    "label": "Live Network",
+                    "mode": "LIVE NETWORK",
+                    "path": f"tshark://iface-{self.live.interface_id}",
+                    "size_bytes": 0,
+                    "filename": self.live.interface_name or "live-stream",
+                }
+
+    def _is_live(self) -> bool:
+        return self.active_source.get("id") == "live_network"
 
     def _load_policy(self) -> AllowlistPolicy:
         if self.allowlist_path.is_file():
@@ -182,6 +211,23 @@ class DiodeGuardAPIState:
 
     def select_source(self, source_id: str, custom_path: str | None = None) -> dict[str, Any]:
         with self.lock:
+            if source_id == "live_network":
+                started = self.live.start()
+                self.running = False
+                self.active_source = {
+                    "id": "live_network",
+                    "label": "Live Network",
+                    "mode": "LIVE NETWORK",
+                    "path": f"tshark://iface-{self.live.interface_id or 'none'}",
+                    "size_bytes": 0,
+                    "filename": self.live.interface_name or "live-stream",
+                }
+                if not started and self.live.error:
+                    raise ValueError(self.live.error)
+                self._ml_cache = None
+                return self.active_source
+            if self.live.running:
+                self.live.stop()
             chosen: dict[str, Any] | None = None
             if source_id == "upload" and custom_path:
                 p = Path(custom_path).expanduser()
@@ -223,6 +269,23 @@ class DiodeGuardAPIState:
     def replay_control(self, action: str, *, step_size: int = 8) -> dict[str, Any]:
         with self.lock:
             act = action.strip().lower()
+            if self._is_live():
+                if act == "play":
+                    self.live.start()
+                elif act == "pause":
+                    self.live.stop()
+                elif act == "reset":
+                    self.live.reset()
+                elif act == "load_latest_spool":
+                    self.select_source("live_spool")
+                return {
+                    "action": act,
+                    "running": self.live.running,
+                    "index": self.live.total_packets,
+                    "total_events": self.live.total_packets,
+                    "finished": False,
+                    "alerts": len(self.live.alerts),
+                }
             if act == "load_latest_spool":
                 self.select_source("live_spool")
             elif act == "play":
@@ -265,7 +328,12 @@ class DiodeGuardAPIState:
             return True
 
     def _enriched_alerts(self, *, correlate_suricata: bool = True) -> list[dict[str, Any]]:
-        raw = [dict(a) for a in self.controller.alerts]
+        if self._is_live():
+            raw = [dict(a) for a in self.live.alerts]
+            history_src = list(self.live.history)
+        else:
+            raw = [dict(a) for a in self.controller.alerts]
+            history_src = list(self.controller.history)
         # Real multi-sensor correlation only when a real Suricata eve.json sits on disk.
         if correlate_suricata and raw and self.suricata_eve_path.is_file() and self.active_source["id"] == "heavy_corpus":
             try:
@@ -275,7 +343,7 @@ class DiodeGuardAPIState:
         policy = self._load_policy()
         tagged = policy.apply_to_alerts(raw)
         fb_map = latest_feedback_map(self.feedback_path)
-        history_by_flow = {str(r.get("flow_id") or ""): r for r in self.controller.history}
+        history_by_flow = {str(r.get("flow_id") or ""): r for r in history_src}
 
         out: list[dict[str, Any]] = []
         for idx, a in enumerate(tagged):
@@ -347,12 +415,51 @@ class DiodeGuardAPIState:
 
     def get_overview(self, *, time_window: str = "all", multi_sensor_only: bool = False) -> dict[str, Any]:
         with self.lock:
-            ctrl = self.controller
-            snap = ctrl.pipeline.metrics.snapshot(
-                features_stats=ctrl.pipeline.features.stats(),
-                dedup_stats=ctrl.pipeline.deduplicator.stats(),
-            )
-            history = list(ctrl.history)
+            is_live = self._is_live()
+            if is_live:
+                pipe = self.live.pipeline
+                snap = pipe.metrics.snapshot(
+                    features_stats=pipe.features.stats(),
+                    dedup_stats=pipe.deduplicator.stats(),
+                )
+                history = list(self.live.history)
+                throughput_eps, mbps = self.live.current_pps_and_mbps()
+                rate = self.live.rolling_rate_series()
+                replay_info = {
+                    "running": self.live.running,
+                    "index": self.live.total_packets,
+                    "total_events": self.live.total_packets,
+                    "finished": False,
+                    "truncated": False,
+                    "adapter_format": f"Live ({self.live.interface_name or 'auto'})",
+                    "fixture_error": self.live.error,
+                }
+            else:
+                ctrl = self.controller
+                snap = ctrl.pipeline.metrics.snapshot(
+                    features_stats=ctrl.pipeline.features.stats(),
+                    dedup_stats=ctrl.pipeline.deduplicator.stats(),
+                )
+                history = list(ctrl.history)
+                elapsed = max(ctrl.processing_elapsed_s, 1e-6)
+                throughput_eps = round(ctrl.index / elapsed, 1) if ctrl.index else 0.0
+                total_bytes = sum(float(r.get("bytes_out") or 0) + float(r.get("bytes_in") or 0) for r in history)
+                mbps = round((total_bytes * 8.0) / (elapsed * 1_000_000.0), 2) if ctrl.index and elapsed > 0 else 0.0
+                if mbps > 10_000.0:
+                    eps_vals = [float(r.get("epoch") or 0) for r in history if r.get("epoch")]
+                    cap_dur = max((max(eps_vals) - min(eps_vals)) if len(eps_vals) >= 2 else 1.0, 1.0)
+                    mbps = round((total_bytes * 8.0) / (cap_dur * 1_000_000.0), 2)
+                rate = rate_series(history, bucket_seconds=5.0) if history else []
+                replay_info = {
+                    "running": self.running,
+                    "index": ctrl.index,
+                    "total_events": ctrl.total_events,
+                    "finished": ctrl.finished,
+                    "truncated": ctrl.truncated,
+                    "adapter_format": format_display_name(ctrl.adapter_format),
+                    "fixture_error": ctrl.fixture_error,
+                }
+
             alerts_payload = self.get_alerts(time_window=time_window, multi_sensor_only=multi_sensor_only)
             alerts = alerts_payload["alerts"]
             all_alerts = self._enriched_alerts()
@@ -360,21 +467,10 @@ class DiodeGuardAPIState:
             suppressed_policy = sum(1 for a in all_alerts if a.get("policy_status") == "suppressed_by_policy")
             confirmed = sum(1 for a in all_alerts if a.get("multi_sensor_confirmed"))
 
-            elapsed = max(ctrl.processing_elapsed_s, 1e-6)
-            throughput_eps = round(ctrl.index / elapsed, 1) if ctrl.index else 0.0
-            total_bytes = sum(float(r.get("bytes_out") or 0) + float(r.get("bytes_in") or 0) for r in history)
-            mbps = round((total_bytes * 8.0) / (elapsed * 1_000_000.0), 2) if ctrl.index and elapsed > 0 else 0.0
-            if mbps > 10_000.0:
-                # Cap instantaneous replay burst to represented link rate based on capture duration.
-                eps_vals = [float(r.get("epoch") or 0) for r in history if r.get("epoch")]
-                cap_dur = max((max(eps_vals) - min(eps_vals)) if len(eps_vals) >= 2 else 1.0, 1.0)
-                mbps = round((total_bytes * 8.0) / (cap_dur * 1_000_000.0), 2)
-
-            rate = rate_series(history, bucket_seconds=5.0) if history else []
             pts = timeline_points(alerts)
             win_map = {"1m": 60.0, "5m": 300.0, "15m": 900.0}
             win_s = win_map.get(str(time_window or "all").lower())
-            if win_s is not None and (rate or pts):
+            if win_s is not None and not is_live and (rate or pts):
                 eps = [p["epoch"] for p in rate if p.get("epoch") is not None] + [
                     p["epoch"] for p in pts if p.get("epoch") is not None
                 ]
@@ -386,6 +482,19 @@ class DiodeGuardAPIState:
             cascade = snap.get("cascade") or {}
             cards = threat_analysis_cards(history, alerts)
             sensors = read_real_sensor_status(ROOT)
+            if is_live:
+                sensors = [
+                    {
+                        "name": "tshark",
+                        "status": "ok" if self.live.running else "idle",
+                        "detail": (
+                            f"{throughput_eps:.1f} pkt/s · {self.live.interface_name}"
+                            if self.live.running
+                            else (self.live.error or "paused")
+                        ),
+                    },
+                    *[s for s in sensors if s.get("name") != "dumpcap"],
+                ]
             baseline_state = (
                 "warmed"
                 if (snap.get("features") or {}).get("events", 0) >= 20
@@ -394,21 +503,13 @@ class DiodeGuardAPIState:
             return _strip_payload_fields({
                 "source": self.active_source,
                 "sources": discover_sources(),
-                "replay": {
-                    "running": self.running,
-                    "index": ctrl.index,
-                    "total_events": ctrl.total_events,
-                    "finished": ctrl.finished,
-                    "truncated": ctrl.truncated,
-                    "adapter_format": format_display_name(ctrl.adapter_format),
-                    "fixture_error": ctrl.fixture_error,
-                },
+                "replay": replay_info,
                 "sensors": sensors,
                 "kpis": {
                     "throughput_eps": throughput_eps,
                     "mbps": mbps,
-                    "packets_seen": int(snap.get("processed", 0)),
-                    "parse_errors": int(snap.get("parse_errors", 0)) + int(ctrl.fixture_errors),
+                    "packets_seen": int(self.live.total_packets if is_live else snap.get("processed", 0)),
+                    "parse_errors": int(snap.get("parse_errors", 0)) + (0 if is_live else int(self.controller.fixture_errors)),
                     "dropped_events": int(snap.get("dropped_events", 0)),
                     "active_alerts": len(alerts),
                     "total_alerts": len(all_alerts),
@@ -439,7 +540,15 @@ class DiodeGuardAPIState:
 
     def get_traffic(self, *, display_filter: str = "", limit: int = 200) -> dict[str, Any]:
         with self.lock:
-            history = list(self.controller.history)
+            if self._is_live():
+                history = list(self.live.history)
+                live_alerts = list(self.live.alerts)
+                fmt_clean = f"Live ({self.live.interface_name or 'auto'})"
+            else:
+                history = list(self.controller.history)
+                live_alerts = self.controller.alerts
+                fmt_raw = self.controller.adapter_format or "unknown"
+                fmt_clean = "PCAP / pcapng" if "pcap" in fmt_raw.lower() else format_display_name(fmt_raw)
             if display_filter.strip():
                 filtered = []
                 for r in history:
@@ -495,12 +604,10 @@ class DiodeGuardAPIState:
                     "tls_fingerprint": r.get("tls_fingerprint"),
                     "tls_ja3s": r.get("tls_ja3s"),
                     "alerts": r.get("alerts") or 0,
-                    "dissection": build_dissection_tree(r, self.controller.alerts),
+                    "dissection": build_dissection_tree(r, live_alerts),
                 })
             summary = entity_summary(history)
             top_dsts = top_destinations(history, limit=8)
-            fmt_raw = self.controller.adapter_format or "unknown"
-            fmt_clean = "PCAP / pcapng" if "pcap" in fmt_raw.lower() else format_display_name(fmt_raw)
             return _strip_payload_fields({
                 "format_label": fmt_clean,
                 "total_events": len(history),
@@ -527,7 +634,8 @@ class DiodeGuardAPIState:
             exfil_path = ROOT / "var" / "reports" / "exfil_iforest.json"
             dga_report = json.loads(dga_path.read_text(encoding="utf-8")) if dga_path.is_file() else None
             exfil_report = json.loads(exfil_path.read_text(encoding="utf-8")) if exfil_path.is_file() else None
-            snap = self.controller.pipeline.metrics.snapshot()
+            pipe = self.live.pipeline if self._is_live() else self.controller.pipeline
+            snap = pipe.metrics.snapshot()
             return _strip_payload_fields({
                 "bundle_dir": "models_bundle/",
                 "bundle_present": (self.bundle_dir / "bundle.json").is_file(),

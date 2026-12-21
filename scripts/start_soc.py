@@ -57,7 +57,7 @@ ROOT = resolve_project_root()
 
 
 def detect_default_interface() -> str:
-    """Best-effort auto-selection of the primary Wi-Fi/Ethernet dumpcap interface."""
+    """Auto-select the currently UP Wi-Fi/Ethernet/RNDIS dumpcap interface."""
     try:
         import importlib.util
 
@@ -73,20 +73,44 @@ def detect_default_interface() -> str:
         listing = cs.list_interfaces(binary)
     except Exception:
         return ""
-    fallback = ""
+    up_names: list[str] = []
+    try:
+        up_proc = subprocess.run(
+            [
+                "powershell", "-NoProfile", "-Command",
+                "Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Select-Object -ExpandProperty Name",
+            ],
+            capture_output=True, text=True, timeout=4, check=False,
+        )
+        up_names = [ln.strip().lower() for ln in up_proc.stdout.splitlines() if ln.strip()]
+    except Exception:
+        pass
+
+    entries: list[tuple[str, str, str]] = []
     for line in listing.splitlines():
         line = line.strip()
         if not line or not line[0].isdigit() or "." not in line:
             continue
-        idx = line.split(".", 1)[0].strip()
-        low = line.lower()
+        idx, rest = line.split(".", 1)
+        idx = idx.strip()
+        low = rest.lower()
         if "loopback" in low or "local area connection*" in low:
             continue
+        friendly = rest.rsplit("(", 1)[1][:-1].strip().lower() if "(" in rest and rest.endswith(")") else low
+        entries.append((idx, friendly, low))
+
+    for up in up_names:
+        for idx, friendly, _low in entries:
+            if friendly == up:
+                return idx
+    for up in up_names:
+        for idx, _friendly, low in entries:
+            if up in low:
+                return idx
+    for idx, _friendly, low in entries:
         if "wi-fi" in low or "ethernet" in low:
             return idx
-        if not fallback:
-            fallback = idx
-    return fallback
+    return entries[0][0] if entries else ""
 
 
 def ensure_runtime_dirs() -> Path:

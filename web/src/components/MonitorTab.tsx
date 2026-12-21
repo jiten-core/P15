@@ -139,9 +139,9 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
                     yAxisId="rate"
                     type="monotone"
                     dataKey="rate"
-                    name="Events/sec"
+                    name="Packets/sec"
                     stroke="var(--chart-line)"
-                    strokeWidth={1.8}
+                    strokeWidth={2}
                     fill="var(--chart-fill)"
                     connectNulls
                     isAnimationActive={false}

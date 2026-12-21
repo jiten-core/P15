@@ -106,10 +106,14 @@ export function App() {
           <Shield size={16} />
           <span className="text-[13.5px] font-semibold tracking-tight">DiodeGuard</span>
           <span
-            className="mono text-[9.5px] px-1.5 py-0.5 rounded uppercase"
+            className="mono text-[9.5px] px-1.5 py-0.5 rounded uppercase inline-flex items-center gap-1.5"
             style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-2)' }}
           >
-            {overview?.source.mode || 'REPLAY'} · 1-WAY
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${overview?.replay.running ? 'animate-pulse' : ''}`}
+              style={{ background: overview?.replay.running ? 'var(--ok)' : 'var(--text-3)' }}
+            />
+            {overview?.source.mode || 'LIVE NETWORK'} · 1-WAY
           </span>
         </div>
 
