@@ -106,6 +106,42 @@ def _import_ctu13_slice(path: Path, *, max_ddos: int = 1000, max_normal: int = 1
     return _sample_even(ddos_rows, max_ddos) + _sample_even(norm_rows, max_normal)
 
 
+def _strip_identity_fields(rec: dict) -> dict:
+    out = dict(rec)
+    for k in ("src_ip", "dst_ip", "flow_id"):
+        out.pop(k, None)
+    if isinstance(out.get("features"), dict):
+        feats = dict(out["features"])
+        for k in ("src_ip", "dst_ip", "flow_id"):
+            feats.pop(k, None)
+        out["features"] = feats
+    return out
+
+
+def compute_provenance(rows: list[dict]) -> dict[str, object]:
+    real_rows = sum(1 for r in rows if str(r.get("source_dataset") or "") != "heavy_wire_corpus")
+    synth_rows = len(rows) - real_rows
+    return {
+        "total_rows": len(rows),
+        "real_rows": real_rows,
+        "synthetic_rows": synth_rows,
+        "real_pct": round((real_rows * 100.0 / len(rows)), 2) if rows else 0.0,
+    }
+
+
+def _load_ingested_real_pcaps(ingested_dir: Path) -> list[dict]:
+    """Load any real CIC/CESNET/MAWI JSONLs produced by scripts/ingest_cic_pcap.py."""
+    if not ingested_dir.is_dir():
+        return []
+    rows: list[dict] = []
+    for path in sorted(ingested_dir.glob("*.jsonl")):
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.strip():
+                    rows.append(_strip_identity_fields(json.loads(line)))
+    return rows
+
+
 def build_bundle(
     datasets_dir: Path,
     heavy_features_path: Path,
@@ -115,6 +151,7 @@ def build_bundle(
     benign_real: int = 1600,
     benign_heavy: int = 800,
     epochs: int = 350,
+    holdout_source: str = "",
 ) -> dict:
     by_class: dict[str, list[dict]] = {}
     for fn in IOT23_FILES:
@@ -163,7 +200,11 @@ def build_bundle(
             row["threat_class"] = str(src.get("threat_class") or "benign")
             row["source_dataset"] = "CTU-13-S10"
 
-    # Supplement the 3 classes absent from IoT-23/CTU-13 conn logs using the heavy wire PCAP corpus.
+    # Auto-load any real raw-PCAP features ingested via scripts/ingest_cic_pcap.py.
+    ingested_real = _load_ingested_real_pcaps(datasets_dir / "ingested")
+    ingested_classes = {str(r.get("threat_class") or "") for r in ingested_real}
+
+    # Supplement only threat classes NOT yet covered by real ingested PCAPs.
     heavy_by_class: dict[str, list[dict]] = {}
     if heavy_features_path.is_file():
         with heavy_features_path.open("r", encoding="utf-8") as handle:
@@ -173,17 +214,29 @@ def build_bundle(
                 rec = json.loads(line)
                 tc = str(rec.get("threat_class") or "benign")
                 if tc in ("dga_dns_tunnelling", "encrypted_session_anomaly", "data_exfiltration", "benign"):
+                    if tc != "benign" and tc in ingested_classes:
+                        continue
                     heavy_by_class.setdefault(tc, []).append(rec)
 
     heavy_selected: list[dict] = []
     for tc, rows in heavy_by_class.items():
         if tc == "benign":
+            if "benign" in ingested_classes and len(ingested_real) >= benign_heavy:
+                continue
             heavy_selected.extend(_sample_even(rows, benign_heavy))
         else:
             heavy_selected.extend(rows)
 
-    # Per-class chronological 70/30 split WITHIN each dataset source (no cross-source
-    # timestamp collision, no random leakage): first 70% -> train, last 30% -> val.
+    for r in heavy_selected:
+        r.setdefault("source_dataset", "heavy_wire_corpus")
+
+    # Strip host-identity fields from all records before fitting.
+    real_features = [_strip_identity_fields(r) for r in real_features]
+    ctu_features = [_strip_identity_fields(r) for r in ctu_features]
+    heavy_selected = [_strip_identity_fields(r) for r in heavy_selected]
+
+    # Per-class chronological 70/30 split WITHIN each dataset source (or strict
+    # leave-one-scenario-out when --holdout-source is given).
     def _split_temporal(rows_by_cls: dict[str, list[dict]], frac: float = 0.7) -> tuple[list[dict], list[dict]]:
         tr: list[dict] = []
         va: list[dict] = []
@@ -194,23 +247,24 @@ def build_bundle(
             va.extend(cls_sorted[cut:])
         return tr, va
 
-    real_by_cls: dict[str, list[dict]] = {}
-    for r in real_features:
-        real_by_cls.setdefault(str(r.get("threat_class") or "benign"), []).append(r)
-    ctu_by_cls: dict[str, list[dict]] = {}
-    for r in ctu_features:
-        ctu_by_cls.setdefault(str(r.get("threat_class") or "benign"), []).append(r)
-    heavy_sel_by_cls: dict[str, list[dict]] = {}
-    for r in heavy_selected:
-        heavy_sel_by_cls.setdefault(str(r.get("threat_class") or "benign"), []).append(r)
+    all_rows = real_features + ctu_features + ingested_real + heavy_selected
+    if holdout_source:
+        train_part = [r for r in all_rows if str(r.get("source_dataset") or "") != holdout_source]
+        val_part = [r for r in all_rows if str(r.get("source_dataset") or "") == holdout_source]
+        split_mode = f"leave_one_scenario_out:{holdout_source}"
+    else:
+        grouped: dict[tuple[str, str], list[dict]] = {}
+        for r in all_rows:
+            key = (str(r.get("source_dataset") or "heavy_wire_corpus"), str(r.get("threat_class") or "benign"))
+            grouped.setdefault(key, []).append(r)
+        train_part = []
+        val_part = []
+        for rows in grouped.values():
+            tr, va = _split_temporal({"_": rows}, 0.7)
+            train_part.extend(tr)
+            val_part.extend(va)
+        split_mode = "per_source_temporal_70_30"
 
-    real_tr, real_va = _split_temporal(real_by_cls, 0.7)
-    ctu_tr, ctu_va = _split_temporal(ctu_by_cls, 0.7)
-    heavy_tr, heavy_va = _split_temporal(heavy_sel_by_cls, 0.7)
-    # Place train records strictly before validation records so train_per_class_bundle's
-    # timestamp/order split preserves exact per-source temporal separation.
-    train_part = real_tr + ctu_tr + heavy_tr
-    val_part = real_va + ctu_va + heavy_va
     combined = train_part + val_part
     train_frac = len(train_part) / float(max(1, len(combined)))
     # Preserve original timestamps in raw_timestamp and give monotonic timestamps
@@ -223,6 +277,7 @@ def build_bundle(
 
     dist = dict(Counter(str(r.get("threat_class") or "benign") for r in combined))
     origin = dict(Counter(str(r.get("source_dataset") or "heavy_wire_corpus") for r in combined))
+    provenance = compute_provenance(combined)
 
     bundle = train_per_class_bundle(
         combined,
@@ -234,10 +289,13 @@ def build_bundle(
     out = bundle.save(output_dir)
     report = build_evaluation_report(bundle)
     report["dataset_source"] = (
-        "Stratosphere IoT-23 (6 captures: 34-1, 1-1, 8-1, 20-1, 21-1, 42-1) "
-        "+ CTU-13 S10 (Rbot DDoS + Normal) "
-        "+ heavy labeled wire PCAP corpus (DGA/DNS, TLS anomaly, exfil)"
+        "Stratosphere IoT-23 (6 captures) + CTU-13 S10 (Rbot DDoS + Normal)"
+        + (f" + ingested real PCAPs ({len(ingested_real)} rows)" if ingested_real else "")
+        + (" + heavy labeled wire PCAP corpus" if heavy_selected else "")
     )
+    report["split_mode"] = split_mode
+    report["provenance"] = provenance
+    report["identity_fields_stripped"] = ["src_ip", "dst_ip", "flow_id"]
     report["class_distribution"] = dist
     report["source_distribution"] = origin
     report["production_accuracy_claim"] = False
@@ -269,12 +327,14 @@ def main() -> None:
     parser.add_argument("--heavy-features", default="var/corpus/heavy_features.jsonl")
     parser.add_argument("--output-dir", default="models_bundle")
     parser.add_argument("--epochs", type=int, default=350)
+    parser.add_argument("--holdout-source", default="", help="Optional source_dataset held out for validation")
     args = parser.parse_args()
     res = build_bundle(
         Path(args.datasets_dir),
         Path(args.heavy_features),
         Path(args.output_dir),
         epochs=args.epochs,
+        holdout_source=args.holdout_source,
     )
     print(json.dumps(res, indent=2))
 
