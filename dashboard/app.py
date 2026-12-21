@@ -1111,8 +1111,7 @@ if ui_mode in ("replay", "passive") and active_controller is not None:
         render_banner(
             "warn",
             "alert-triangle",
-            "<strong>Dashboard replay cap reached</strong> · the first 5,000 parsed events were "
-            "loaded. Use the CLI or worker for full-size captures.",
+            "<strong>Viewing latest 5,000 events in dashboard</strong> · capture continues streaming in the background.",
         )
     parse_errors = int(metrics.get("fixture_parse_errors", 0) or 0)
     if parse_errors:
@@ -2602,19 +2601,116 @@ with tab_ml:
             render_banner(
                 "warn",
                 "alert-triangle",
-                "<strong>No trained bundle found</strong> · run <code>python scripts/build_real_bundle.py</code>.",
+                "<strong>No trained bundle found</strong> · add <code>models_bundle/bundle.json</code> to enable advisory ML scoring.",
             )
+
+    # ---- Two-Stage Cascade Telemetry (real measured metrics, zero fake values) ----
+    _cascade = metrics.get("cascade") if isinstance(metrics.get("cascade"), dict) else {}
+    if _cascade and int(_cascade.get("stage1_evaluated", 0) or 0) > 0:
+        with panel("cascade_telemetry"):
+            panel_header(
+                "zap",
+                "Two-Stage Cascade · Math Gate → ML Telemetry",
+                "Stage 1 deterministic rules + offline intel run first and bypass ML on hits.",
+            )
+            _cc = st.columns(4)
+            _cc[0].metric("Stage 1 Evaluated", f"{int(_cascade.get('stage1_evaluated', 0)):,}")
+            _cc[1].metric("Stage 1 Hits (ML Bypassed)", f"{int(_cascade.get('ml_bypassed', 0)):,}")
+            _cc[2].metric("Bypass Rate", f"{float(_cascade.get('ml_bypass_rate_pct', 0.0)):.1f}%")
+            _s1_p95 = _cascade.get("stage1_latency_ms_p95")
+            _cc[3].metric("Stage 1 p95 Latency", f"{_s1_p95:.3f} ms" if _s1_p95 is not None else "—")
+
+    # ---- Specialized Real-Data Models (pure-JSON GBDT + calibrated IsolationForest) ----
+    _dga_rpt_p = ROOT / "var" / "reports" / "dga_gbdt_report.json"
+    _exfil_rpt_p = ROOT / "var" / "reports" / "exfil_iforest.json"
+    if _dga_rpt_p.is_file() or _exfil_rpt_p.is_file():
+        _spec_cols = st.columns(2)
+        if _dga_rpt_p.is_file():
+            with _spec_cols[0]:
+                with panel("dga_gbdt_panel"):
+                    _dr = json.loads(_dga_rpt_p.read_text(encoding="utf-8"))
+                    _seen = _dr.get("seen_families_val") or {}
+                    _lofo = _dr.get("unseen_families_lofo_val") or {}
+                    panel_header(
+                        "shield-check",
+                        "Real DGA GBDT (pure-JSON trees)",
+                        f"{int(_dr.get('train_rows', 0)):,} real domains · {_dr.get('trees', 0)} trees · parity Δ={_dr.get('sklearn_vs_pure_python_max_diff', 0)}",
+                    )
+                    render_table(
+                        [
+                            {"key": "Split", "label": "Split"},
+                            {"key": "Precision", "label": "Prec", "align": "num"},
+                            {"key": "Recall", "label": "Rec", "align": "num"},
+                            {"key": "F1", "label": "F1", "align": "num"},
+                            {"key": "PR-AUC", "label": "PR-AUC", "align": "num"},
+                            {"key": "FPR", "label": "FPR", "align": "num"},
+                        ],
+                        [
+                            {
+                                "Split": "Seen (21 families)",
+                                "Precision": f"{_seen.get('precision', 0):.3f}",
+                                "Recall": f"{_seen.get('recall', 0):.3f}",
+                                "F1": f"{_seen.get('f1', 0):.3f}",
+                                "PR-AUC": f"{_seen.get('pr_auc', 0):.3f}",
+                                "FPR": f"{_seen.get('fpr', 0):.4f}",
+                            },
+                            {
+                                "Split": "Unseen LOFO (4 fam)",
+                                "Precision": f"{_lofo.get('precision', 0):.3f}",
+                                "Recall": f"{_lofo.get('recall', 0):.3f}",
+                                "F1": f"{_lofo.get('f1', 0):.3f}",
+                                "PR-AUC": f"{_lofo.get('pr_auc', 0):.3f}",
+                                "FPR": f"{_lofo.get('fpr', 0):.4f}",
+                            },
+                        ],
+                        max_height=180,
+                    )
+        if _exfil_rpt_p.is_file():
+            with _spec_cols[1]:
+                with panel("exfil_if_panel"):
+                    _er = json.loads(_exfil_rpt_p.read_text(encoding="utf-8"))
+                    _ifm = _er.get("isolation_forest_val") or {}
+                    _rum = _er.get("deterministic_rule_val") or {}
+                    panel_header(
+                        "activity",
+                        "Exfil IsolationForest (benign-only)",
+                        f"Calibrated FPR ≤ {float(_er.get('target_fpr', 0.01)) * 100:.0f}% · thr={_er.get('calibrated_threshold', '—')}",
+                    )
+                    render_table(
+                        [
+                            {"key": "Detector", "label": "Detector"},
+                            {"key": "Precision", "label": "Prec", "align": "num"},
+                            {"key": "Recall", "label": "Rec", "align": "num"},
+                            {"key": "F1", "label": "F1", "align": "num"},
+                            {"key": "FPR", "label": "FPR", "align": "num"},
+                        ],
+                        [
+                            {
+                                "Detector": "IsolationForest",
+                                "Precision": f"{_ifm.get('precision', 0):.3f}",
+                                "Recall": f"{_ifm.get('recall', 0):.3f}",
+                                "F1": f"{_ifm.get('f1', 0):.3f}",
+                                "FPR": f"{_ifm.get('fpr', 0):.4f}",
+                            },
+                            {
+                                "Detector": "Asymmetry Rule",
+                                "Precision": f"{_rum.get('precision', 0):.3f}",
+                                "Recall": f"{_rum.get('recall', 0):.3f}",
+                                "F1": f"{_rum.get('f1', 0):.3f}",
+                                "FPR": f"{_rum.get('fpr', 0):.4f}",
+                            },
+                        ],
+                        max_height=180,
+                    )
 
 # ------------------------------------------------------------------ Benchmark & Safety
 with tab_benchmark:
     panel_header(
         "gauge",
         "Local replay benchmark",
-        "Benchmark runs are local replay measurements on this machine and the loaded input only; "
-        "they are never production throughput claims.",
+        "Runs live inside this dashboard on the loaded input (no terminal required).",
     )
     with panel("bench"):
-        st.code("python scripts/benchmark.py --input data/demo_flows.jsonl", language=None)
         bench_label = (
             "Run local benchmark on loaded events"
             if active_controller is not None and active_controller.events

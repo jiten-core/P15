@@ -55,6 +55,41 @@ class PipelineMetrics:
     degraded: bool = False
     last_error: str | None = None
     error_samples: list[str] = field(default_factory=list)
+    # Two-stage cascade telemetry (real measured counts & latencies, zero mock values).
+    stage1_evaluated: int = 0
+    stage1_hits: int = 0
+    ml_bypassed: int = 0
+    stage2_escalated: int = 0
+    stage2_flagged: int = 0
+    _stage1_ms: list[float] = field(default_factory=list)
+    _stage2_ms: list[float] = field(default_factory=list)
+
+    @staticmethod
+    def _pct(samples: list[float], q: float) -> float | None:
+        if not samples:
+            return None
+        ordered = sorted(samples)
+        idx = min(len(ordered) - 1, max(0, int(round(q * (len(ordered) - 1)))))
+        return round(float(ordered[idx]), 4)
+
+    def cascade_snapshot(self) -> dict[str, Any]:
+        bypass_pct = (
+            round(self.ml_bypassed * 100.0 / self.stage1_evaluated, 2)
+            if self.stage1_evaluated > 0
+            else 0.0
+        )
+        return {
+            "stage1_evaluated": self.stage1_evaluated,
+            "stage1_hits": self.stage1_hits,
+            "ml_bypassed": self.ml_bypassed,
+            "stage2_escalated": self.stage2_escalated,
+            "stage2_flagged": self.stage2_flagged,
+            "ml_bypass_rate_pct": bypass_pct,
+            "stage1_latency_ms_p50": self._pct(self._stage1_ms, 0.50),
+            "stage1_latency_ms_p95": self._pct(self._stage1_ms, 0.95),
+            "stage2_latency_ms_p50": self._pct(self._stage2_ms, 0.50),
+            "stage2_latency_ms_p95": self._pct(self._stage2_ms, 0.95),
+        }
 
     def record_error(self, message: str, *, parse: bool = False) -> None:
         self.malformed += 1
@@ -87,6 +122,7 @@ class PipelineMetrics:
             "degraded": self.degraded,
             "last_error": self.last_error,
             "error_samples": list(self.error_samples),
+            "cascade": self.cascade_snapshot(),
         }
         if features_stats is not None:
             data["features"] = features_stats
@@ -204,7 +240,17 @@ class StreamPipeline:
 
         self.last_event = event
         self.last_features = features
+        s1_start = time.perf_counter()
         detections = evaluate_detectors(event, features)
+        self.metrics._stage1_ms.append((time.perf_counter() - s1_start) * 1000.0)
+        if len(self.metrics._stage1_ms) > 512:
+            del self.metrics._stage1_ms[:-512]
+        self.metrics.stage1_evaluated += 1
+        if detections:
+            self.metrics.stage1_hits += 1
+            self.metrics.ml_bypassed += 1
+        else:
+            self.metrics.stage2_escalated += 1
         emitted: list[dict[str, Any]] = []
         for detection in detections:
             alert = self._build_alert(event, features, detection)

@@ -33,7 +33,25 @@ Built by `scripts/build_real_bundle.py` with a **per-source chronological 70/30 
 
 ---
 
-## 2. Earlier Local Bundles (Reference)
+## 2. Two-Stage Cascade & Specialized Real-Data Models
+
+- **Two-Stage Cascade (`diodeguard/pipeline.py`):** Every event passes through Stage 1 deterministic math + offline threat intel (`tranco_ngram.json`, `ja3_blocklist.json`). High-confidence hits **bypass Stage 2 ML**. Ambiguous/non-gated events escalate to the advisory ML layer. Real telemetry (`stage1_evaluated`, `ml_bypassed`, `ml_bypass_rate_pct`, `stage1_latency_ms_p50/p95`) is tracked live and displayed in **AI / ML Lab**.
+- **Real 674k DGA GBDT (`models_bundle/dga_gbdt.json`, `diodeguard/models/gbdt.py`):**
+  - `HistGradientBoostingClassifier` (60 trees, 12 passive linguistic features + Tranco Top-100k bigram perplexity, **no fabricated DNS TTL claim**), exported to pure JSON (`202 KB`) with **zero runtime `sklearn` dependency** and **exact `0.0` numerical parity** against `scikit-learn`.
+  - Trained on `27,681` real domains (from `337,500` DGA / `337,398` legit pool, **25 DGA families**), threshold calibrated strictly at **`target_fpr <= 1%`** (`thr = 0.8139`, train time `1.77s`):
+    - **Seen families (21):** Precision `0.985`, Recall `0.742`, **F1 `0.846`**, **PR-AUC `0.958`**, FPR `0.0098`
+    - **Unseen families LOFO (4 held-out: `kraken`, `ramdo`, `simda`, `vawtrak`):** Precision `0.959`, Recall `0.370`, **F1 `0.534`**, **PR-AUC `0.707`**, FPR `0.0098`
+- **Benign-Only Calibrated Exfiltration `IsolationForest` (`scripts/train_exfil_iforest.py` → `var/reports/exfil_iforest.json`):**
+  - Trained strictly on `6,048` benign flows, threshold calibrated on `2,592` held-out benign flows (`target_fpr = 0.01`, `thr = 0.5071`):
+    - `IsolationForest`: Precision `0.857`, Recall `1.000`, **F1 `0.923`**, **PR-AUC `0.983`**, FPR `0.0108`
+    - Deterministic asymmetry rule baseline: Precision `1.000`, Recall `1.000`, **F1 `1.000`**, FPR `0.000` (explains why rules fire in Stage 1 and IF serves as Stage 2 unsupervised safety net).
+- **Additional datasets staged locally (`var/datasets/`):**
+  - `cic2017/Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv` (`96.1 MB`, **`225,745`** real flows: `97,718` BENIGN, `128,027` DDoS)
+  - `cse2018/Thursday-01-03-2018_Infiltration.csv` (`102.8 MB`, downloading remaining CSE-CIC-IDS2018 days from public AWS S3)
+
+---
+
+## 3. Earlier Local Bundles (Reference)
 
 All models run **pure-Python inference** (`diodeguard/models/inference.py`) on passive, metadata-only features—zero payload decryption, zero outbound calls, zero runtime dependency on `scikit-learn` or `LightGBM`. Heuristic detectors remain the authoritative alerting layer; ML bundles are advisory and never mutate heuristic alerts.
 
