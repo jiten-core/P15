@@ -1,6 +1,9 @@
+param(
+    [switch]$InstallSensors
+)
 # DiodeGuard one-command installer (Windows PowerShell)
-# Creates .venv (if absent), installs dependencies, detects passive sensors,
-# initializes var/ folders + runtime config, and runs read-only preflight.
+# Creates .venv (if absent), installs dependencies, detects/optionally installs
+# Wireshark (dumpcap), initializes var/ folders + runtime config, and runs preflight.
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -39,8 +42,25 @@ if (-not (Test-Path "$Root\var\allowlist.json")) {
 
 Write-Host "`nPassive Sensor Detection:" -ForegroundColor Cyan
 $Dumpcap = & $VenvPy -c "import importlib.util; s=importlib.util.spec_from_file_location('cs','scripts/capture_spool.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.find_capture_binary('dumpcap') or '')"
-if ($Dumpcap) { Write-Host "  [OK] dumpcap: $Dumpcap" -ForegroundColor Green }
-else { Write-Host "  [--] dumpcap not found (optional: winget install WiresharkFoundation.Wireshark)" -ForegroundColor Yellow }
+if ($Dumpcap) {
+    Write-Host "  [OK] dumpcap: $Dumpcap" -ForegroundColor Green
+} else {
+    Write-Host "  [--] dumpcap (Wireshark) not found" -ForegroundColor Yellow
+    $HasWinget = Get-Command winget -ErrorAction SilentlyContinue
+    if ($HasWinget) {
+        $DoInstall = $InstallSensors
+        if (-not $DoInstall -and [Environment]::UserInteractive) {
+            $Ans = Read-Host "  Install Wireshark via winget for live capture? [y/N]"
+            $DoInstall = ($Ans -match "^[Yy]")
+        }
+        if ($DoInstall) {
+            Write-Host "  Installing WiresharkFoundation.Wireshark via winget..." -ForegroundColor Cyan
+            winget install --id WiresharkFoundation.Wireshark -e --accept-source-agreements --accept-package-agreements
+        }
+    } else {
+        Write-Host "  Install Wireshark manually from https://www.wireshark.org/ for live capture." -ForegroundColor Yellow
+    }
+}
 
 foreach ($tool in @("zeek", "suricata", "docker")) {
     if (Get-Command $tool -ErrorAction SilentlyContinue) {
@@ -54,5 +74,5 @@ Write-Host "`nRunning read-only preflight..." -ForegroundColor Cyan
 & $VenvPy "$Root\scripts\preflight.py" --config "$Root\var\runtime_config.json"
 
 Write-Host "`nInstall complete. Start everything with:" -ForegroundColor Green
-Write-Host "  .\start_soc.ps1                          # Spool-watch + SOC dashboard"
-Write-Host "  .\start_soc.ps1 -LiveInterface `"4`"       # Live capture via dumpcap + worker + SOC dashboard"
+Write-Host "  .\start_all.bat                          # Auto-detect network + start SOC dashboard"
+Write-Host "  .\dist\DiodeGuard.exe                    # Standalone launcher (auto-interface + browser)"

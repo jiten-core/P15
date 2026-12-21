@@ -1254,17 +1254,27 @@ if (
     )
 
 # ------------------------------------------------------------------ Auto-ML advisory cache
+def _resolve_default_bundle() -> Path | None:
+    """Automatically select the best trained bundle on disk (no user picker)."""
+    for candidate in (
+        ROOT / "models_bundle",
+        ROOT / "var" / "datasets" / "models_bundle_iot23",
+        ROOT / "var" / "corpus" / "models_bundle_heavy",
+    ):
+        if (candidate / "bundle.json").is_file():
+            return candidate
+    return None
+
+
 _auto_ml_on = st.session_state.get("dg_auto_ml_badge", True)
-_auto_ml_bundle_dir = (
-    ROOT / "var" / "corpus" / "models_bundle_heavy"
-    if (ROOT / "var" / "corpus" / "models_bundle_heavy" / "bundle.json").is_file()
-    else (ROOT / "models_bundle" if (ROOT / "models_bundle" / "bundle.json").is_file() else None)
-)
+_auto_ml_bundle_dir = _resolve_default_bundle()
 _auto_ml_by_flow: dict[str, dict] = {}
+_auto_ml_result: dict | None = None
 _auto_ml_status = "off"
 if _auto_ml_on and _auto_ml_bundle_dir is not None and history:
     _auto_ml_sig = (
         str(_auto_ml_bundle_dir),
+        (_auto_ml_bundle_dir / "bundle.json").stat().st_mtime_ns,
         len(history),
         str(history[-1].get("flow_id") if history else ""),
         len(history) if len(history) <= 500 else 500,
@@ -1272,21 +1282,23 @@ if _auto_ml_on and _auto_ml_bundle_dir is not None and history:
     _auto_ml_cache = st.session_state.get("_dg_auto_ml_cache")
     if isinstance(_auto_ml_cache, dict) and _auto_ml_cache.get("sig") == _auto_ml_sig:
         _auto_ml_by_flow = _auto_ml_cache["by_flow"]
+        _auto_ml_result = _auto_ml_cache.get("result")
         _auto_ml_status = _auto_ml_cache["status"]
     else:
         try:
             _auto_bundle = ModelBundle.load(_auto_ml_bundle_dir)
             _sample_rows = list(history)[:500]
-            _auto_res = score_bundle_records(_auto_bundle, _sample_rows)
-            for _pred in _auto_res.get("predictions") or []:
+            _auto_ml_result = score_bundle_records(_auto_bundle, _sample_rows)
+            for _pred in _auto_ml_result.get("predictions") or []:
                 _fid = _pred.get("flow_id")
                 if _fid:
                     _auto_ml_by_flow[str(_fid)] = _pred
-            _flagged_n = int(_auto_res.get("records_flagged", 0))
+            _flagged_n = int(_auto_ml_result.get("records_flagged", 0))
             _auto_ml_status = f"{_auto_ml_bundle_dir.name} ({_flagged_n}/{len(_sample_rows)} flagged)"
             st.session_state["_dg_auto_ml_cache"] = {
                 "sig": _auto_ml_sig,
                 "by_flow": _auto_ml_by_flow,
+                "result": _auto_ml_result,
                 "status": _auto_ml_status,
             }
         except Exception:
@@ -1339,30 +1351,84 @@ with tab_monitor:
         mid_left, mid_right = st.columns([1.45, 1.0])
         with mid_left:
             with panel("combined_timeline"):
-                panel_header(
-                    "activity",
-                    "Live alert & traffic timeline",
-                    "Monochrome traffic rate curve behind severity-colored alert markers.",
-                )
+                _tl_hdr, _tl_win = st.columns([3.0, 1.0])
+                with _tl_hdr:
+                    panel_header(
+                        "activity",
+                        "Live alert & traffic timeline",
+                        "Smoothed rate curve with severity-coded alert markers.",
+                    )
+                with _tl_win:
+                    _win_label = st.selectbox(
+                        "Window",
+                        ["All", "Last 15m", "Last 5m", "Last 1m"],
+                        index=0,
+                        key="mon_timeline_window",
+                        label_visibility="collapsed",
+                    )
+                _win_secs = {"All": None, "Last 15m": 900.0, "Last 5m": 300.0, "Last 1m": 60.0}[_win_label]
                 _mon_rate = rate_series(history, bucket_seconds=5.0) if history else []
                 _pts = timeline_points(filtered_alerts)
+                if _win_secs is not None:
+                    _epochs = [p["epoch"] for p in _mon_rate if p.get("epoch") is not None] + [
+                        p["epoch"] for p in _pts if p.get("epoch") is not None
+                    ]
+                    if _epochs:
+                        _cutoff = max(_epochs) - _win_secs
+                        _mon_rate = [p for p in _mon_rate if p.get("epoch") is None or p["epoch"] >= _cutoff]
+                        _pts = [p for p in _pts if p.get("epoch") is None or p["epoch"] >= _cutoff]
                 _comb = go.Figure()
                 if _mon_rate:
+                    _rx = [
+                        datetime.fromtimestamp(p["epoch"], tz=timezone.utc).isoformat()
+                        if p.get("epoch") is not None else p.get("timestamp")
+                        for p in _mon_rate
+                    ]
+                    _ry = [float(p["events_per_second"]) for p in _mon_rate]
                     _comb.add_trace(go.Scatter(
-                        x=[
-                            datetime.fromtimestamp(p["epoch"], tz=timezone.utc).isoformat()
-                            if p.get("epoch") is not None else p.get("timestamp")
-                            for p in _mon_rate
-                        ],
-                        y=[p["events_per_second"] for p in _mon_rate],
+                        x=_rx,
+                        y=_ry,
                         mode="lines",
                         fill="tozeroy",
                         fillcolor=PLOT_ACCENT_FILL,
-                        line={"color": PLOT_NEUTRAL, "width": 1.8},
+                        line={"color": PLOT_ACCENT, "width": 2.2, "shape": "spline", "smoothing": 0.65},
                         name="Traffic (ev/s)",
                         yaxis="y",
-                        hovertemplate="%{x}<br>%{y:.1f} ev/s<extra></extra>",
+                        hovertemplate="%{x}<br><b>%{y:.1f} ev/s</b><extra></extra>",
                     ))
+                    if len(_mon_rate) >= 3:
+                        _peak = _peak_spike(_mon_rate, filtered_alerts)
+                        if _peak and float(_peak.get("events_per_second") or 0) > 0:
+                            _py = float(_peak["events_per_second"])
+                            _peak_match = next(
+                                (p for p in _mon_rate if p.get("timestamp") == _peak.get("timestamp")),
+                                None,
+                            )
+                            _px = (
+                                datetime.fromtimestamp(_peak_match["epoch"], tz=timezone.utc).isoformat()
+                                if _peak_match and _peak_match.get("epoch") is not None
+                                else _peak.get("timestamp")
+                            )
+                            _ptxt = (
+                                f"Peak {_py:.1f} ev/s · {_peak['threat_class']}"
+                                if _peak.get("threat_class")
+                                else f"Peak {_py:.1f} ev/s"
+                            )
+                            _comb.add_annotation(
+                                x=_px,
+                                y=_py,
+                                text=_ptxt,
+                                showarrow=True,
+                                arrowhead=2,
+                                arrowsize=0.8,
+                                arrowcolor=PLOT_NEUTRAL,
+                                ax=0,
+                                ay=-26,
+                                bgcolor=PLOT_SURFACE,
+                                bordercolor=PLOT_BORDER,
+                                borderwidth=1,
+                                font={"size": 10.5, "color": PLOT_TEXT},
+                            )
                 for _sev in SEVERITY_ORDER + sorted(
                     {str(p.get("severity")) for p in _pts} - set(SEVERITY_ORDER)
                 ):
@@ -1380,10 +1446,10 @@ with tab_monitor:
                         name=_sev.title(),
                         yaxis="y2" if _mon_rate else "y",
                         marker={
-                            "size": [8 + 9 * float(p.get("confidence") or 0.0) for p in _sub],
+                            "size": [10 + 9 * float(p.get("confidence") or 0.0) for p in _sub],
                             "color": SEVERITY_COLORS.get(_sev, PLOT_NEUTRAL),
                             "symbol": SEVERITY_SYMBOLS.get(_sev, "circle"),
-                            "line": {"width": 1, "color": PLOT_SURFACE},
+                            "line": {"width": 1.3, "color": PLOT_SURFACE},
                         },
                         text=[
                             f"{p.get('threat_class')} · {p.get('flow_id')} · conf={p.get('confidence')}"
@@ -1391,13 +1457,19 @@ with tab_monitor:
                         ],
                         hoverinfo="text+x",
                     ))
-                style_figure(_comb, height=260)
+                style_figure(_comb, height=275)
                 legend_top(_comb)
                 _comb.update_layout(
-                    margin={"l": 10, "r": 12, "t": 22, "b": 8},
+                    margin={"l": 10, "r": 12, "t": 26, "b": 10},
                     xaxis_title="Event time (UTC)",
-                    yaxis={"title": "ev/s" if _mon_rate else "confidence", "rangemode": "tozero", "title_font": {"color": PLOT_TEXT}},
+                    xaxis={"showgrid": False},
+                    yaxis={
+                        "title": "ev/s" if _mon_rate else "confidence",
+                        "rangemode": "tozero",
+                        "title_font": {"color": PLOT_TEXT},
+                    },
                     xaxis_title_font={"color": PLOT_TEXT},
+                    hovermode="closest",
                 )
                 if _mon_rate:
                     _comb.update_layout(
@@ -1405,7 +1477,7 @@ with tab_monitor:
                             "title": "conf",
                             "overlaying": "y",
                             "side": "right",
-                            "range": [0, 1.05],
+                            "range": [0, 1.08],
                             "showgrid": False,
                             "tickfont": {"color": PLOT_FAINT},
                             "title_font": {"color": PLOT_TEXT},
@@ -2404,78 +2476,22 @@ with tab_traffic:
                     "Repeated source-destination interval features appear once enough flows are replayed.",
                 )
 
-        with panel("capture_workflow"):
-            panel_header(
-                "terminal",
-                "Real network capture workflow",
-                "DiodeGuard reads files only. Capture on a passive mirror, SPAN port, or "
-                "data-diode enclave with your existing tooling, then load the resulting file here. "
-                "The dashboard never opens a capture socket, sends traffic, or decrypts payload.",
-            )
-            workflow_cols = st.columns(3)
-            workflow_steps = [
-                (
-                    "Step 1",
-                    "Capture passively to a file",
-                    "Run dumpcap or tshark against the mirror interface, or let the sensor "
-                    "export Zeek logs, NetFlow, IPFIX, or sFlow records.",
-                ),
-                (
-                    "Step 2",
-                    "Load the file in DiodeGuard",
-                    "Use Local capture / export for a path on this host, Upload Wireshark "
-                    "capture for a .pcap / .pcapng / .cap file, or set "
-                    "DIODEGUARD_PASSIVE_ADAPTER for periodic snapshots.",
-                ),
-                (
-                    "Step 3",
-                    "Replay and inspect metadata",
-                    "Run or finish the replay to stream events through the heuristic core, then "
-                    "review alerts and metadata. TLS and DNS remain metadata-only.",
-                ),
-            ]
-            for col, (step, title, body) in zip(workflow_cols, workflow_steps):
-                with col:
-                    st.markdown(
-                        f'<div class="dg-card"><div class="dg-card-icon">{icon("terminal", 16)}</div>'
-                        f'<div><span class="dg-card-step">{esc(step)}</span>'
-                        f"<h4>{esc(title)}</h4><p>{esc(body)}</p></div></div>",
-                        unsafe_allow_html=True,
-                    )
+        with st.expander("Passive capture command", expanded=False):
             st.code(
-                "# Write a passive capture to a local file, then load it in Local capture:\n"
-                "tshark -i <mirror-interface> -w D:\\captures\\edge.pcapng\n"
+                "dumpcap -i <mirror-interface> -w D:\\captures\\edge.pcapng\n"
                 '$env:DIODEGUARD_PASSIVE_ADAPTER = "D:\\captures\\edge.pcapng"',
                 language=None,
             )
 
 # ------------------------------------------------------------------ AI / ML Lab
 with tab_ml:
-    _available_bundles = [
-        p.parent
-        for p in (
-            ROOT / "models_bundle" / "bundle.json",
-            ROOT / "var" / "corpus" / "models_bundle_heavy" / "bundle.json",
-            ROOT / "var" / "datasets" / "models_bundle_iot23" / "bundle.json",
-        )
-        if p.is_file()
-    ]
-    if _available_bundles:
-        _bundle_choice = st.selectbox(
-            "Select trained model bundle on disk",
-            range(len(_available_bundles)),
-            format_func=lambda idx: str(_available_bundles[idx].relative_to(ROOT)).replace("\\", "/"),
-            key="disk_bundle_selector",
-        )
-        bundle_dir = _available_bundles[_bundle_choice]
-    else:
-        bundle_dir = ROOT / "models_bundle"
+    bundle_dir = _auto_ml_bundle_dir or (ROOT / "models_bundle")
     bundle_manifest_path = bundle_dir / "bundle.json"
     with panel("disk_bundle"):
         panel_header(
             "cpu",
-            f"ML Model Bundle (Advisory) · {bundle_dir.name}/",
-            "Trained on disk via scripts/train_models.py. Scoring never modifies heuristic alerts.",
+            "Automatic ML Advisory Model",
+            "Auto-selected and runs silently on loaded traffic. Rule alerts remain authoritative.",
         )
         if bundle_manifest_path.exists():
             bundle_sig = (str(bundle_manifest_path), bundle_manifest_path.stat().st_mtime_ns)
@@ -2505,10 +2521,10 @@ with tab_ml:
                 disk_report = cached_disk_bundle["report"] or {}
                 macro = disk_report.get("macro_average", {}) if isinstance(disk_report, dict) else {}
                 bundle_cols = st.columns(4)
-                bundle_cols[0].metric("Models", f"{len(disk_bundle.models)} classes")
+                bundle_cols[0].metric("Classes", f"{len(disk_bundle.models)}")
                 bundle_cols[1].metric("Features", f"{len(disk_bundle.feature_names):,}")
                 bundle_cols[2].metric(
-                    "Validation F1 (macro)",
+                    "Macro F1",
                     f"{float(macro.get('f1', 0.0) or 0.0):.3f}" if macro else "—",
                 )
                 bundle_cols[3].metric(
@@ -2516,9 +2532,8 @@ with tab_ml:
                     f"{int(disk_report.get('samples', 0) or 0):,}" if disk_report else "—",
                 )
                 st.caption(
-                    f"Trained: {disk_report.get('trained_at', 'unknown')} · "
-                    f"source: {disk_report.get('dataset_source', 'unknown')} · "
-                    "validation metrics are fixture-split only, not production accuracy."
+                    f"Active: `{bundle_dir.name}/` · source: {disk_report.get('dataset_source', 'unknown')} · "
+                    "not a production accuracy claim."
                 )
                 bundle_rows = []
                 for threat_class in THREAT_ORDER:
@@ -2529,131 +2544,66 @@ with tab_ml:
                     bundle_rows.append({
                         "Threat class": threat_class,
                         "Model": artifact.model_type,
-                        "Version": artifact.model_version,
-                        "Calibrated": "yes" if (artifact.metadata or {}).get("calibrated") else "no",
+                        "F1": f"{float(validation.get('f1', 0.0) or 0.0):.3f}",
+                        "PR-AUC": f"{float(validation.get('pr_auc', 0.0) or 0.0):.3f}",
+                        "FPR": f"{float(validation.get('false_positive_rate', 0.0) or 0.0):.3f}",
                         "Threshold": f"{float(artifact.threshold):.3f}",
-                        "Validation F1": f"{float(validation.get('f1', 0.0) or 0.0):.3f}",
                     })
                 render_table(
                     [
                         {"key": "Threat class", "label": "Threat class"},
                         {"key": "Model", "label": "Model"},
-                        {"key": "Version", "label": "Version", "cls": "mono"},
-                        {"key": "Calibrated", "label": "Calibrated"},
+                        {"key": "F1", "label": "F1", "align": "num"},
+                        {"key": "PR-AUC", "label": "PR-AUC", "align": "num"},
+                        {"key": "FPR", "label": "FPR", "align": "num"},
                         {"key": "Threshold", "label": "Threshold", "align": "num"},
-                        {"key": "Validation F1", "label": "Validation F1", "align": "num"},
                     ],
                     bundle_rows,
-                    max_height=320,
+                    max_height=290,
                     empty_text="No model artifacts in this bundle.",
                 )
-                if active_controller is not None and active_controller.events:
-                    if st.button(
-                        "Score loaded replay/capture with this bundle",
-                        icon=":material/model_training:",
-                        key="btn_score_disk_bundle",
-                        type="primary",
-                    ):
-                        with st.spinner("Exporting feature snapshots and scoring with the on-disk bundle..."):
-                            try:
-                                scoring_adapter = create_adapter(
-                                    active_controller.fixture_path,
-                                    format="auto",
-                                    source_id="disk-bundle-scoring",
-                                )
-                                scoring_records = list(
-                                    export_feature_records(
-                                        scoring_adapter, source_id="disk-bundle-scoring"
-                                    )
-                                )[:500]
-                                scoring_result = score_bundle_records(disk_bundle, scoring_records)
-                                st.session_state.disk_bundle_scoring = {
-                                    "signature": passive_file_signature(
-                                        active_controller.fixture_path, "disk-bundle"
-                                    ),
-                                    "result": scoring_result,
-                                }
-                            except Exception as exc:  # noqa: BLE001 - surface scoring errors in UI
-                                st.session_state.disk_bundle_scoring = None
-                                render_banner(
-                                    "danger",
-                                    "alert-circle",
-                                    f"<strong>Bundle scoring failed</strong> · {esc(exc)}",
-                                )
-                    scoring_state = st.session_state.get("disk_bundle_scoring")
-                    expected_sig = passive_file_signature(active_controller.fixture_path, "disk-bundle")
-                    if scoring_state and scoring_state.get("signature") == expected_sig:
-                        scoring = scoring_state["result"]
-                        flagged_flows = {
-                            str(p.get("flow_id"))
-                            for p in scoring.get("predictions", [])
-                            if p.get("flagged")
-                        }
-                        heuristic_flows = {
-                            str(a.get("flow_id")) for a in alerts if a.get("flow_id")
-                        }
-                        overlap = len(flagged_flows & heuristic_flows)
-                        render_banner(
-                            "ok",
-                            "check-circle",
-                            f"<strong>On-disk bundle scoring</strong> · "
-                            f"{scoring.get('records_flagged', 0):,} of "
-                            f"{scoring.get('records_scored', 0):,} records flagged · "
-                            f"agreement with heuristic alerts: {overlap} of "
-                            f"{len(flagged_flows)} flagged flows also heuristic-alerted "
-                            f"(heuristic flows: {len(heuristic_flows)}) · "
-                            f"semantics: {esc(scoring.get('confidence_semantics', 'unknown'))} · "
-                            "advisory only, heuristic alerts unchanged.",
-                        )
-                        flagged = [
-                            p for p in scoring.get("predictions", []) if p.get("flagged")
-                        ]
-                        flagged_rows = [
-                            {
-                                "Timestamp": p.get("timestamp"),
-                                "Flow": p.get("flow_id"),
-                                "Top class": p.get("top_class"),
-                                "Top score": f"{float(p.get('top_score', 0.0) or 0.0):.3f}",
-                                "Flagged classes": ", ".join(p.get("predicted_classes") or []) or "—",
-                            }
-                            for p in flagged[:25]
-                        ]
-                        if flagged_rows:
-                            render_table(
-                                [
-                                    {"key": "Timestamp", "label": "Timestamp"},
-                                    {"key": "Flow", "label": "Flow", "cls": "mono"},
-                                    {"key": "Top class", "label": "Top class"},
-                                    {"key": "Top score", "label": "Top score", "align": "num"},
-                                    {"key": "Flagged classes", "label": "Flagged classes", "cls": "wrap"},
-                                ],
-                                flagged_rows,
-                                max_height=320,
-                            )
-                        else:
-                            st.caption("No records crossed a per-class threshold with this bundle.")
-                else:
-                    st.caption(
-                        "Load a replay or capture source first to score it with this bundle "
-                        "(alert-file review has no feature snapshots)."
+                if _auto_ml_result:
+                    flagged_flows = {
+                        str(p.get("flow_id"))
+                        for p in _auto_ml_result.get("predictions", [])
+                        if p.get("flagged")
+                    }
+                    heuristic_flows = {str(a.get("flow_id")) for a in alerts if a.get("flow_id")}
+                    overlap = len(flagged_flows & heuristic_flows)
+                    render_banner(
+                        "ok",
+                        "check-circle",
+                        f"<strong>Auto-scored active stream</strong> · "
+                        f"{_auto_ml_result.get('records_flagged', 0):,} / "
+                        f"{_auto_ml_result.get('records_scored', 0):,} flows flagged · "
+                        f"{overlap} overlap with rule alerts ({len(heuristic_flows)} rule flows).",
                     )
+                    flagged = [p for p in _auto_ml_result.get("predictions", []) if p.get("flagged")]
+                    if flagged:
+                        render_table(
+                            [
+                                {"key": "Time", "label": "Time", "cls": "mono"},
+                                {"key": "Flow", "label": "Flow", "cls": "mono"},
+                                {"key": "Top class", "label": "Top class"},
+                                {"key": "Score", "label": "Score", "align": "num"},
+                            ],
+                            [
+                                {
+                                    "Time": str(p.get("timestamp") or "")[11:19],
+                                    "Flow": p.get("flow_id"),
+                                    "Top class": p.get("top_class"),
+                                    "Score": f"{float(p.get('top_score', 0.0) or 0.0):.3f}",
+                                }
+                                for p in flagged[:15]
+                            ],
+                            max_height=240,
+                        )
         else:
             render_banner(
                 "warn",
                 "alert-triangle",
-                "<strong>No trained bundle found</strong> · expected models_bundle/bundle.json. "
-                "Train and persist one with:",
+                "<strong>No trained bundle found</strong> · run <code>python scripts/build_real_bundle.py</code>.",
             )
-            st.code(
-                "python scripts/train_models.py --output-dir models_bundle "
-                "--synthetic-samples-per-class 120 --epochs 300",
-                language=None,
-            )
-
-    st.caption(
-        "Retrain or evaluate offline via CLI: "
-        "`python scripts/train_models.py --output-dir models_bundle`"
-    )
 
 # ------------------------------------------------------------------ Benchmark & Safety
 with tab_benchmark:
