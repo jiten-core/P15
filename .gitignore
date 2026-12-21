@@ -7,3 +7,4 @@ benchmark_report.json
 build/
 dist/
 var/
+web/node_modules/

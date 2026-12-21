@@ -1,0 +1,336 @@
+import { useState } from 'react'
+import {
+  Area,
+  ComposedChart,
+  ResponsiveContainer,
+  Scatter,
+  Tooltip,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+} from 'recharts'
+import { Download, ShieldCheck } from 'lucide-react'
+import { severityColor, shortTime } from '../api'
+import type { AlertItem, OverviewResponse } from '../types'
+import { Sparkline } from './Sparkline'
+
+interface Props {
+  data: OverviewResponse
+  onTriage: (alertId: string, label: string) => Promise<void>
+  timeWindow: string
+  onTimeWindow: (w: string) => void
+}
+
+export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) {
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [triageBusy, setTriageBusy] = useState(false)
+
+  const k = data.kpis
+  const inc: AlertItem | null =
+    (selectedId ? data.consensus_feed.find((a) => a.id === selectedId) : null) ||
+    data.selected_incident
+
+  // Merge traffic rate curve and alert markers onto a shared time axis for Recharts.
+  const ratePoints = data.timeline.rate.map((p) => ({
+    label: shortTime(p.timestamp),
+    epoch: p.epoch ?? 0,
+    rate: Number(p.events_per_second || 0),
+    critical: null as number | null,
+    high: null as number | null,
+    medium: null as number | null,
+    low: null as number | null,
+    alertTip: '',
+  }))
+  const alertMarkers = data.timeline.alerts.map((a) => ({
+    label: shortTime(a.timestamp),
+    epoch: a.epoch ?? 0,
+    rate: null as number | null,
+    critical: a.severity === 'critical' ? Number(a.confidence) : null,
+    high: a.severity === 'high' ? Number(a.confidence) : null,
+    medium: a.severity === 'medium' ? Number(a.confidence) : null,
+    low: !['critical', 'high', 'medium'].includes(a.severity) ? Number(a.confidence) : null,
+    alertTip: `${a.threat_class} · ${a.flow_id} · conf=${a.confidence}`,
+  }))
+  const chartData = [...ratePoints, ...alertMarkers].sort((a, b) => a.epoch - b.epoch)
+
+  const doTriage = async (label: string) => {
+    if (!inc) return
+    setTriageBusy(true)
+    try {
+      await onTriage(inc.id, label)
+    } finally {
+      setTriageBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      {/* 5-Card KPI Row */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5">
+        <KpiCard
+          label="THROUGHPUT"
+          value={`${k.throughput_eps.toLocaleString()} ev/s`}
+          sub={`${k.mbps.toFixed(2)} Mbps represented`}
+        />
+        <KpiCard
+          label="PACKETS SEEN"
+          value={k.packets_seen.toLocaleString()}
+          sub={`${k.parse_errors} parse errors · ${k.dropped_events} dropped`}
+        />
+        <KpiCard
+          label="ACTIVE ALERTS"
+          value={k.active_alerts.toLocaleString()}
+          sub={`${k.multi_sensor_confirmed} multi-sensor · ${k.dedup_suppressed} suppressed`}
+        />
+        <KpiCard
+          label="FALSE-POS GUARD"
+          value={k.allowlist_rules > 0 ? 'Allowlist ON' : 'Baseline ON'}
+          sub={`Baseline ${k.baseline_state} · ${k.policy_muted} muted`}
+        />
+        <KpiCard
+          label="P95 LATENCY"
+          value={k.p95_latency_ms !== null ? `${k.p95_latency_ms.toFixed(3)} ms` : '—'}
+          sub={`Bounded keys ${k.tracked_keys}/${k.max_keys}`}
+        />
+      </div>
+
+      {/* Middle Row: Combined Timeline | Multi-Sensor Consensus Feed */}
+      <div className="grid grid-cols-1 lg:grid-cols-[1.45fr_1fr] gap-2.5">
+        <div className="dg-card p-3.5 flex flex-col">
+          <div className="flex items-center justify-between mb-2">
+            <div>
+              <div className="text-[13px] font-semibold">Live Alert &amp; Traffic Timeline</div>
+              <div className="flex items-center gap-3 mt-0.5 text-[11px]" style={{ color: 'var(--text-3)' }}>
+                <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full inline-block" style={{ background: 'var(--crit)' }} />Critical</span>
+                <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full inline-block" style={{ background: 'var(--high)' }} />High</span>
+                <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full inline-block" style={{ background: 'var(--med)' }} />Medium</span>
+              </div>
+            </div>
+            <select
+              value={timeWindow}
+              onChange={(e) => onTimeWindow(e.target.value)}
+              className="dg-btn px-2 py-1 text-[11px] mono outline-none"
+              aria-label="Timeline window"
+            >
+              <option value="all">All events</option>
+              <option value="15m">Last 15m</option>
+              <option value="5m">Last 5m</option>
+              <option value="1m">Last 1m</option>
+            </select>
+          </div>
+          <div className="h-[225px] w-full">
+            {chartData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={chartData} margin={{ top: 6, right: 8, bottom: 2, left: -12 }}>
+                  <CartesianGrid stroke="var(--grid)" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fill: 'var(--text-3)', fontSize: 10 }} axisLine={{ stroke: 'var(--border)' }} tickLine={false} minTickGap={28} />
+                  <YAxis yAxisId="rate" tick={{ fill: 'var(--text-3)', fontSize: 10 }} axisLine={false} tickLine={false} />
+                  <YAxis yAxisId="conf" orientation="right" domain={[0, 1.05]} tick={{ fill: 'var(--text-3)', fontSize: 10 }} axisLine={false} tickLine={false} />
+                  <Tooltip
+                    contentStyle={{
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border-strong)',
+                      borderRadius: 6,
+                      fontSize: 11,
+                      color: 'var(--text)',
+                    }}
+                  />
+                  <Area
+                    yAxisId="rate"
+                    type="monotone"
+                    dataKey="rate"
+                    name="Events/sec"
+                    stroke="var(--chart-line)"
+                    strokeWidth={1.8}
+                    fill="var(--chart-fill)"
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                  <Scatter yAxisId="conf" dataKey="critical" name="Critical" fill="var(--crit)" isAnimationActive={false} />
+                  <Scatter yAxisId="conf" dataKey="high" name="High" fill="var(--high)" isAnimationActive={false} />
+                  <Scatter yAxisId="conf" dataKey="medium" name="Medium" fill="var(--med)" isAnimationActive={false} />
+                  <Scatter yAxisId="conf" dataKey="low" name="Low" fill="var(--text-3)" isAnimationActive={false} />
+                </ComposedChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-[12px]" style={{ color: 'var(--text-3)' }}>
+                No stream events yet. Press Play or load a capture.
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="dg-card p-3.5 flex flex-col">
+          <div className="text-[13px] font-semibold">Multi-Sensor Consensus Feed</div>
+          <div className="text-[11px] mb-2" style={{ color: 'var(--text-3)' }}>
+            DG = DiodeGuard · Z = Zeek · S = Suricata
+          </div>
+          <div className="overflow-auto max-h-[235px]">
+            <table className="w-full text-[11.5px] border-collapse">
+              <thead>
+                <tr className="text-left text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-3)', borderBottom: '1px solid var(--border)' }}>
+                  <th className="py-1.5 pr-2 font-medium">Time</th>
+                  <th className="py-1.5 pr-2 font-medium">Class</th>
+                  <th className="py-1.5 pr-2 font-medium">Sensors</th>
+                  <th className="py-1.5 pr-2 font-medium text-right">Sev</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.consensus_feed.slice(0, 7).map((a) => {
+                  const active = inc?.id === a.id
+                  return (
+                    <tr
+                      key={a.id}
+                      onClick={() => setSelectedId(a.id)}
+                      className="cursor-pointer transition-colors"
+                      style={{
+                        borderBottom: '1px solid var(--border)',
+                        background: active ? 'var(--surface-2)' : 'transparent',
+                      }}
+                    >
+                      <td className="py-1.5 pr-2 mono whitespace-nowrap" style={{ color: 'var(--text-2)' }}>{shortTime(a.timestamp)}</td>
+                      <td className="py-1.5 pr-2 mono whitespace-nowrap" title={a.threat_class}>{a.short_class}</td>
+                      <td className="py-1.5 pr-2 whitespace-nowrap">
+                        <span
+                          className="mono px-1.5 py-0.5 rounded text-[10px]"
+                          style={{
+                            border: '1px solid var(--border-strong)',
+                            background: a.multi_sensor_confirmed ? 'var(--accent)' : 'var(--surface-2)',
+                            color: a.multi_sensor_confirmed ? 'var(--accent-fg)' : 'var(--text-2)',
+                          }}
+                        >
+                          {a.sensor_badge}
+                        </span>
+                      </td>
+                      <td className="py-1.5 pr-2 text-right whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1 mono text-[10px] uppercase">
+                          <span className="w-1.5 h-1.5 rounded-full" style={{ background: severityColor(a.severity) }} />
+                          {a.severity === 'critical' ? 'CRIT' : a.severity === 'medium' ? 'MED' : a.severity.toUpperCase()}
+                        </span>
+                      </td>
+                    </tr>
+                  )
+                })}
+                {data.consensus_feed.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="py-8 text-center text-[12px]" style={{ color: 'var(--text-3)' }}>
+                      No alerts match current filters.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom Row: 6-Class MITRE Sparklines (3x2) | Selected Incident · Advisory Action */}
+      <div className="grid grid-cols-1 lg:grid-cols-[1.45fr_1fr] gap-2.5">
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5">
+          {data.threat_cards.map((c) => (
+            <div key={c.threat_class} className="dg-card p-3 flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <div className="text-[11.5px] font-medium truncate">{c.title}</div>
+                <span className="flex items-center gap-1 shrink-0">
+                  <span className="mono text-[9.5px] px-1 py-0.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-3)' }}>
+                    {c.mitre}
+                  </span>
+                  <span className="w-2 h-2 rounded-full" style={{ background: c.severity !== 'none' ? severityColor(c.severity) : 'var(--border-strong)' }} />
+                </span>
+              </div>
+              <div className="flex items-end justify-between gap-2 my-1">
+                <div className="text-[18px] font-semibold mono leading-none">{c.alerts.toLocaleString()}</div>
+                <div className="w-[58%]"><Sparkline points={c.spark_points} kind={c.spark_kind} /></div>
+              </div>
+              <div className="flex items-center justify-between text-[10px]" style={{ color: 'var(--text-3)' }}>
+                <span>{c.metrics[0]?.[0] || 'Alerts'}</span>
+                <span className="mono" style={{ color: 'var(--text-2)' }}>{c.metrics[0]?.[1] || '0'}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="dg-card p-3.5 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center gap-1.5 text-[13px] font-semibold mb-1.5">
+              <ShieldCheck size={14} /> Selected Incident · Advisory Action
+            </div>
+            {inc ? (
+              <>
+                <div className="mono text-[12px] font-medium whitespace-nowrap overflow-x-auto pb-0.5">
+                  {inc.src_ip || '?'}:{inc.src_port ?? '-'} → {inc.dst_ip || '?'}:{inc.dst_port ?? '-'}
+                </div>
+                <div className="text-[11px] mb-2" style={{ color: 'var(--text-3)' }}>
+                  <span className="inline-flex items-center gap-1 mr-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full" style={{ background: severityColor(inc.severity) }} />
+                    <strong style={{ color: 'var(--text)' }}>{inc.threat_class}</strong>
+                  </span>
+                  · flow <span className="mono">{inc.flow_id}</span> · triage: <span className="mono">{inc.triage_status}</span>
+                </div>
+                <div className="flex flex-wrap gap-1 mb-2.5">
+                  <span className="mono text-[10px] px-1.5 py-0.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
+                    MITRE {inc.mitre_attack}
+                  </span>
+                  {inc.tls_fingerprint && (
+                    <span className="mono text-[10px] px-1.5 py-0.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
+                      JA3 {String(inc.tls_fingerprint).slice(0, 12)}…
+                    </span>
+                  )}
+                  {inc.tls_ja4 && (
+                    <span className="mono text-[10px] px-1.5 py-0.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
+                      JA4 {String(inc.tls_ja4).slice(0, 14)}…
+                    </span>
+                  )}
+                  {inc.tls_ja3s && (
+                    <span className="mono text-[10px] px-1.5 py-0.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
+                      JA3S {String(inc.tls_ja3s).slice(0, 12)}…
+                    </span>
+                  )}
+                  <span className="mono text-[9.5px] px-1.5 py-0.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border-strong)', color: 'var(--text-2)' }}>
+                    METADATA ONLY · NOT DECRYPTED
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 mb-2.5">
+                  <button disabled={triageBusy} onClick={() => doTriage('acknowledged')} className="dg-btn py-1.5 text-[11.5px] font-medium cursor-pointer">Ack</button>
+                  <button disabled={triageBusy} onClick={() => doTriage('false_positive')} className="dg-btn py-1.5 text-[11.5px] font-medium cursor-pointer">False Pos</button>
+                  <button disabled={triageBusy} onClick={() => doTriage('escalated')} className="dg-btn py-1.5 text-[11.5px] font-medium cursor-pointer">Escalate</button>
+                </div>
+              </>
+            ) : (
+              <div className="text-[12px] py-6 text-center" style={{ color: 'var(--text-3)' }}>
+                No incident selected.
+              </div>
+            )}
+          </div>
+          <div className="pt-2" style={{ borderTop: '1px solid var(--border)' }}>
+            <div className="text-[10.5px] mb-1.5" style={{ color: 'var(--text-3)' }}>
+              Offline Mitigation Pack (advisory_only: true · executed: false)
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              {(['nftables', 'iptables', 'suricata', 'winfw'] as const).map((fmt) => (
+                <a
+                  key={fmt}
+                  href={`/api/mitigation/pack/${fmt}`}
+                  className="dg-btn px-2 py-1 text-[11px] flex items-center justify-center gap-1 no-underline"
+                >
+                  <Download size={11} />
+                  {fmt === 'suricata' ? 'Suricata' : fmt === 'winfw' ? 'WinFW' : fmt}
+                </a>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function KpiCard({ label, value, sub }: { label: string; value: string; sub: string }) {
+  return (
+    <div className="dg-card px-3.5 py-2.5">
+      <div className="text-[10px] font-medium uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>{label}</div>
+      <div className="text-[17.5px] font-semibold mono leading-tight mt-0.5 whitespace-nowrap">{value}</div>
+      <div className="text-[10.5px] mt-0.5 truncate" style={{ color: 'var(--text-3)' }}>{sub}</div>
+    </div>
+  )
+}

@@ -11,5 +11,5 @@ if exist ".venv\Scripts\python.exe" (
 ) else (
     set "PY=python"
 )
-"%PY%" scripts\start_soc.py --auto-interface --open-browser --port 8501 --health-port 8787
+"%PY%" scripts\start_soc.py --auto-interface --open-browser --port 8000 --health-port 8787
 pause

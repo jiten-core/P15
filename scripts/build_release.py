@@ -28,6 +28,8 @@ INCLUDE_FILES = [
 
 INCLUDE_DIRS = [
     "diodeguard",
+    "api",
+    "web/dist",
     "dashboard",
     "scripts",
     "companion",

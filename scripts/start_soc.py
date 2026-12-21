@@ -114,7 +114,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--open-browser", action="store_true", help="Open the SOC dashboard in the default browser")
     parser.add_argument("--rotate-seconds", type=int, default=10, help="pcapng rotation period in seconds")
     parser.add_argument("--ring-files", type=int, default=6, help="Number of rotated spool files to retain")
-    parser.add_argument("--port", type=int, default=8501, help="Streamlit dashboard port")
+    parser.add_argument("--port", type=int, default=8000, help="SOC dashboard port (default 8000 for React/FastAPI, 8501 for Streamlit)")
+    parser.add_argument("--ui", default="react", choices=("react", "streamlit"), help="UI backend: react (default FastAPI+React) or streamlit (fallback)")
     parser.add_argument("--health-port", type=int, default=8787, help="Loopback health server port")
     parser.add_argument("--no-worker", action="store_true", help="Skip background SpoolCollector worker")
     parser.add_argument("--no-health", action="store_true", help="Skip loopback health server")
@@ -189,14 +190,20 @@ def main(argv: list[str] | None = None) -> None:
                 "--token-file", str(token_path),
             ],
         ))
-    commands.append((
-        "dashboard",
-        [
-            py, "-m", "streamlit", "run", str(ROOT / "dashboard" / "app.py"),
-            "--server.port", str(args.port),
-            "--server.headless", "true",
-        ],
-    ))
+    if args.ui == "react" and (ROOT / "api" / "server.py").is_file() and (ROOT / "web" / "dist" / "index.html").is_file():
+        commands.append((
+            "dashboard",
+            [py, str(ROOT / "api" / "server.py"), "--host", "127.0.0.1", "--port", str(args.port)],
+        ))
+    else:
+        commands.append((
+            "dashboard",
+            [
+                py, "-m", "streamlit", "run", str(ROOT / "dashboard" / "app.py"),
+                "--server.port", str(args.port),
+                "--server.headless", "true",
+            ],
+        ))
 
     if args.dry_run:
         for name, cmd in commands:
@@ -225,13 +232,13 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Starting {name}: {' '.join(cmd)}")
         procs.append((name, subprocess.Popen(cmd, cwd=str(ROOT))))
 
-    print(f"\nDiodeGuard SOC running -> http://localhost:{args.port}")
+    print(f"\nDiodeGuard SOC running -> http://127.0.0.1:{args.port}")
     print(f"Loopback health endpoint -> http://127.0.0.1:{args.health_port}/health (token: {token_path})")
     print("Press Ctrl+C to stop cleanly.")
     if args.open_browser:
         time.sleep(2.5)
         try:
-            webbrowser.open(f"http://localhost:{args.port}")
+            webbrowser.open(f"http://127.0.0.1:{args.port}")
         except Exception:
             pass
     while True:
