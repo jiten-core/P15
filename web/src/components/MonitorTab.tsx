@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import {
   Area,
+  Bar,
   ComposedChart,
   ResponsiveContainer,
-  Scatter,
   Tooltip,
   XAxis,
   YAxis,
@@ -30,28 +30,56 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
     (selectedId ? data.consensus_feed.find((a) => a.id === selectedId) : null) ||
     data.selected_incident
 
-  // Merge traffic rate curve and alert markers onto a shared time axis for Recharts.
-  const ratePoints = data.timeline.rate.map((p) => ({
-    label: shortTime(p.timestamp),
-    epoch: p.epoch ?? 0,
-    rate: Number(p.events_per_second || 0),
-    critical: null as number | null,
-    high: null as number | null,
-    medium: null as number | null,
-    low: null as number | null,
-    alertTip: '',
-  }))
-  const alertMarkers = data.timeline.alerts.map((a) => ({
-    label: shortTime(a.timestamp),
-    epoch: a.epoch ?? 0,
-    rate: null as number | null,
-    critical: a.severity === 'critical' ? Number(a.confidence) : null,
-    high: a.severity === 'high' ? Number(a.confidence) : null,
-    medium: a.severity === 'medium' ? Number(a.confidence) : null,
-    low: !['critical', 'high', 'medium'].includes(a.severity) ? Number(a.confidence) : null,
-    alertTip: `${a.threat_class} · ${a.flow_id} · conf=${a.confidence}`,
-  }))
-  const chartData = [...ratePoints, ...alertMarkers].sort((a, b) => a.epoch - b.epoch)
+  // Bucket traffic curve + aligned bottom alert-count bars (zero floating scatter confetti).
+  const bucketMap = new Map<
+    string,
+    { label: string; epoch: number; rate: number; critical: number; high: number; medium: number; low: number }
+  >()
+  for (const p of data.timeline.rate) {
+    const lbl = shortTime(p.timestamp)
+    bucketMap.set(lbl, {
+      label: lbl,
+      epoch: p.epoch ?? 0,
+      rate: Number(p.events_per_second || 0),
+      critical: 0,
+      high: 0,
+      medium: 0,
+      low: 0,
+    })
+  }
+  const rateKeys = Array.from(bucketMap.values()).sort((a, b) => a.epoch - b.epoch)
+  for (const a of data.timeline.alerts) {
+    const aEp = a.epoch ?? 0
+    const aLbl = shortTime(a.timestamp)
+    let target = bucketMap.get(aLbl)
+    if (!target && rateKeys.length > 0) {
+      // Snap alert to nearest traffic-rate bucket on the x-axis.
+      let best = rateKeys[0]
+      let bestDist = Math.abs(best.epoch - aEp)
+      for (const rk of rateKeys) {
+        const d = Math.abs(rk.epoch - aEp)
+        if (d < bestDist) {
+          best = rk
+          bestDist = d
+        }
+      }
+      if (bestDist <= 10) target = best
+    }
+    if (!target) {
+      target = { label: aLbl, epoch: aEp, rate: 0, critical: 0, high: 0, medium: 0, low: 0 }
+      bucketMap.set(aLbl, target)
+    }
+    const sev = (a.severity || '').toLowerCase()
+    if (sev === 'critical') target.critical += 1
+    else if (sev === 'high') target.high += 1
+    else if (sev === 'medium') target.medium += 1
+    else target.low += 1
+  }
+  const chartData = Array.from(bucketMap.values()).sort((a, b) => a.epoch - b.epoch)
+  const maxAlertStack = Math.max(
+    1,
+    ...chartData.map((d) => d.critical + d.high + d.medium + d.low)
+  )
 
   const doTriage = async (label: string) => {
     if (!inc) return
@@ -125,31 +153,47 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
                   <CartesianGrid stroke="var(--grid)" vertical={false} />
                   <XAxis dataKey="label" tick={{ fill: 'var(--text-3)', fontSize: 10 }} axisLine={{ stroke: 'var(--border)' }} tickLine={false} minTickGap={28} />
                   <YAxis yAxisId="rate" tick={{ fill: 'var(--text-3)', fontSize: 10 }} axisLine={false} tickLine={false} />
-                  <YAxis yAxisId="conf" orientation="right" domain={[0, 1.05]} tick={{ fill: 'var(--text-3)', fontSize: 10 }} axisLine={false} tickLine={false} />
+                  {/* Scale secondary axis up 4x so alert histogram bars sit cleanly in bottom 25% strip */}
+                  <YAxis yAxisId="alerts" orientation="right" hide domain={[0, maxAlertStack * 4]} />
                   <Tooltip
-                    contentStyle={{
-                      background: 'var(--surface)',
-                      border: '1px solid var(--border-strong)',
-                      borderRadius: 6,
-                      fontSize: 11,
-                      color: 'var(--text)',
+                    content={({ active, payload }) => {
+                      if (!active || !payload?.length) return null
+                      const d = payload[0].payload as (typeof chartData)[number]
+                      const totalA = d.critical + d.high + d.medium + d.low
+                      const parts: string[] = []
+                      if (d.critical) parts.push(`${d.critical} crit`)
+                      if (d.high) parts.push(`${d.high} high`)
+                      if (d.medium) parts.push(`${d.medium} med`)
+                      if (d.low) parts.push(`${d.low} low`)
+                      return (
+                        <div
+                          className="mono text-[11px] px-2.5 py-1.5 rounded shadow-lg"
+                          style={{ background: 'var(--surface)', border: '1px solid var(--border-strong)', color: 'var(--text)' }}
+                        >
+                          <div style={{ color: 'var(--text-3)' }}>{d.label} UTC</div>
+                          <div><strong>{d.rate.toFixed(1)}</strong> pkt/s</div>
+                          <div>
+                            {totalA > 0 ? `${totalA} alert${totalA === 1 ? '' : 's'} (${parts.join(', ')})` : '0 alerts'}
+                          </div>
+                        </div>
+                      )
                     }}
                   />
+                  <Bar yAxisId="alerts" dataKey="critical" stackId="a" barSize={4} fill="var(--crit)" fillOpacity={0.85} isAnimationActive={false} />
+                  <Bar yAxisId="alerts" dataKey="high" stackId="a" barSize={4} fill="var(--high)" fillOpacity={0.8} isAnimationActive={false} />
+                  <Bar yAxisId="alerts" dataKey="medium" stackId="a" barSize={4} fill="var(--med)" fillOpacity={0.75} isAnimationActive={false} />
+                  <Bar yAxisId="alerts" dataKey="low" stackId="a" barSize={4} fill="var(--text-3)" fillOpacity={0.55} isAnimationActive={false} />
                   <Area
                     yAxisId="rate"
                     type="monotone"
                     dataKey="rate"
                     name="Packets/sec"
                     stroke="var(--chart-line)"
-                    strokeWidth={2}
+                    strokeWidth={1.9}
                     fill="var(--chart-fill)"
                     connectNulls
                     isAnimationActive={false}
                   />
-                  <Scatter yAxisId="conf" dataKey="critical" name="Critical" fill="var(--crit)" isAnimationActive={false} />
-                  <Scatter yAxisId="conf" dataKey="high" name="High" fill="var(--high)" isAnimationActive={false} />
-                  <Scatter yAxisId="conf" dataKey="medium" name="Medium" fill="var(--med)" isAnimationActive={false} />
-                  <Scatter yAxisId="conf" dataKey="low" name="Low" fill="var(--text-3)" isAnimationActive={false} />
                 </ComposedChart>
               </ResponsiveContainer>
             ) : (

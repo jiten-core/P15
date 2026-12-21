@@ -264,7 +264,9 @@ class LiveCaptureStream:
                     "protocol": norm_proto,
                     "packets": 1,
                     "bytes_out": frame_len,
-                    "bytes_in": 0.0,
+                    # One-way observed packet metadata: inbound counter unknown (None) so
+                    # out/in ratio detectors don't emit false exfiltration alerts on normal HTTPS.
+                    "bytes_in": None,
                     "syn": syn_flag,
                     "tcp_flags": "SYN" if syn_flag else None,
                     "event_type": ev_type,
