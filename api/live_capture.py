@@ -152,9 +152,13 @@ class LiveCaptureStream:
         self._stop = threading.Event()
         self._reset_state()
 
-    def _reset_state(self) -> None:
+    def _reset_state(self, *, detection_profile: str = "balanced_live") -> None:
         self.pipeline = StreamPipeline(
-            config=PipelineConfig(source_id="live-network", suppression_seconds=60.0)
+            config=PipelineConfig(
+                source_id="live-network",
+                suppression_seconds=60.0,
+                detection_profile=detection_profile,
+            )
         )
         self.history: deque[dict[str, Any]] = deque(maxlen=self.max_history)
         self.alerts: deque[dict[str, Any]] = deque(maxlen=300)
@@ -164,6 +168,12 @@ class LiveCaptureStream:
         self.started_at = time.time()
         self.last_packet_at: float | None = None
         self.flow_seq = 0
+
+    def set_profile(self, profile: str) -> None:
+        with self.lock:
+            self.pipeline.config.detection_profile = profile
+            self.pipeline.config.sensitivity_profile = profile
+            self.alerts.clear()
 
     def start(self) -> bool:
         with self.lock:

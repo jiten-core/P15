@@ -68,25 +68,96 @@ def _load_tranco(path: Path = DEFAULT_TRANCO_PATH) -> dict[str, Any]:
     return _TRANCO_CACHE[2]
 
 
-def _registrable_domain(name: str) -> str:
+COMMON_CDN_DOMAINS: frozenset[str] = frozenset({
+    "googlevideo.com",
+    "googleapis.com",
+    "gstatic.com",
+    "googleusercontent.com",
+    "google.com",
+    "akamaiedge.net",
+    "akamai.net",
+    "akamaitechnologies.com",
+    "cloudfront.net",
+    "amazonaws.com",
+    "apple.com",
+    "cdn-apple.com",
+    "icloud.com",
+    "mzstatic.com",
+    "microsoft.com",
+    "windowsupdate.com",
+    "azureedge.net",
+    "msedge.net",
+    "cloudflare.com",
+    "cloudflare-dns.com",
+    "fastly.net",
+    "fbcdn.net",
+    "whatsapp.net",
+    "netflix.com",
+    "nflxvideo.net",
+    "github.com",
+    "githubusercontent.com",
+})
+
+
+def registrable_domain(name: str) -> str:
+    """Return eTLD+1 base domain (handles common two-part public suffixes conservatively)."""
     clean = str(name or "").strip().lower().rstrip(".")
     parts = [p for p in clean.split(".") if p]
-    return ".".join(parts[-2:]) if len(parts) >= 2 else clean
+    if len(parts) < 2:
+        return clean
+    two_part_suffixes = {
+        "co.uk", "org.uk", "gov.uk", "ac.uk",
+        "co.in", "gov.in", "nic.in", "ac.in", "net.in", "org.in",
+        "com.au", "net.au", "org.au", "gov.au",
+        "co.jp", "ne.jp", "or.jp",
+    }
+    if len(parts) >= 3 and ".".join(parts[-2:]) in two_part_suffixes:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
 
 
-def is_tranco_allowlisted(domain: str | None, path: Path = DEFAULT_TRANCO_PATH) -> bool:
-    """Return True only when exact domain or registrable parent is in top allowlist."""
+def _registrable_domain(name: str) -> str:
+    return registrable_domain(name)
+
+
+def is_tranco_allowlisted(
+    domain: str | None,
+    path: Path = DEFAULT_TRANCO_PATH,
+    *,
+    allow_cdn_subdomains: bool = False,
+) -> bool:
+    """Return True when exact domain or registrable parent is in top allowlist.
+
+    When ``allow_cdn_subdomains=True`` (used by ``balanced_live`` /
+    ``public_high_noise``), also allow known CDN/OS eTLD+1 parents with long
+    subdomain labels, while still refusing high-entropy tunnel-like single labels.
+    """
     if not domain:
         return False
+    clean = str(domain).strip().lower().rstrip(".")
+    reg = registrable_domain(clean)
+    if allow_cdn_subdomains and reg in COMMON_CDN_DOMAINS:
+        sub = clean[: -(len(reg) + 1)] if clean.endswith("." + reg) else ""
+        if not sub:
+            return True
+        labels = [lbl for lbl in sub.split(".") if lbl]
+        # Never blindly allowlist obvious base32/hex DNS tunnel payloads.
+        suspicious_tunnel = any(len(lbl) >= 28 and "-" not in lbl for lbl in labels)
+        if not suspicious_tunnel:
+            return True
     data = _load_tranco(path)
     allow: set[str] = data.get("allowlist") or set()
     if not allow:
         return False
-    clean = str(domain).strip().lower().rstrip(".")
     if len(clean) > 40:
-        # Never allowlist long subdomain tunnels (e.g. <encoded>.google.com).
-        return False
-    return clean in allow or _registrable_domain(clean) in allow
+        if not allow_cdn_subdomains:
+            # Never allowlist long subdomain tunnels (e.g. <encoded>.google.com).
+            return False
+        sub = clean[: -(len(reg) + 1)] if clean.endswith("." + reg) else ""
+        labels = [lbl for lbl in sub.split(".") if lbl]
+        if any(len(lbl) >= 24 and "-" not in lbl for lbl in labels):
+            return False
+    return clean in allow or reg in allow
 
 
 def tranco_bigram_perplexity(domain: str | None, path: Path = DEFAULT_TRANCO_PATH) -> float | None:

@@ -35,6 +35,12 @@ def main() -> None:
     )
     parser.add_argument("--include-hash", action="store_true", help="compute SHA-256 per input")
     parser.add_argument(
+        "--profile",
+        choices=("standard", "balanced_live", "public_high_noise"),
+        default="standard",
+        help="detection sensitivity profile (default: standard)",
+    )
+    parser.add_argument(
         "--strict", action="store_true",
         help="exit 1 when invalid events or adapter parse errors are found",
     )
@@ -51,6 +57,7 @@ def main() -> None:
         base_epoch=args.sflow_base_epoch,
         label_field=args.label_field,
         include_hash=args.include_hash,
+        detection_profile=args.profile,
     )
     text = json.dumps(report, indent=2, sort_keys=True)
     print(text)

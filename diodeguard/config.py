@@ -65,6 +65,7 @@ _STRING_FIELDS = {
     "log_path",
     "siem_export_path",
     "siem_export_format",
+    "detection_profile",
 }
 
 
@@ -104,6 +105,7 @@ class RuntimeConfig:
     siem_export_path: str | None = None
     siem_export_format: str = "cef"
     siem_export_append: bool = True
+    detection_profile: str = "standard"
 
     def __post_init__(self) -> None:
         self.validate()
@@ -138,6 +140,10 @@ class RuntimeConfig:
             raise ValueError("log_backup_count must be >= 0")
         if int(self.min_free_bytes) < 0:
             raise ValueError("min_free_bytes must be >= 0")
+        if str(self.detection_profile).lower() not in ("standard", "balanced_live", "public_high_noise"):
+            raise ValueError(
+                "detection_profile must be one of standard, balanced_live, public_high_noise"
+            )
         if str(self.siem_export_format).lower() not in SUPPORTED_EXPORT_FORMATS:
             raise ValueError(
                 "siem_export_format must be one of "
@@ -208,6 +214,7 @@ class RuntimeConfig:
             ttl_seconds=self.ttl_seconds,
             max_buffer=self.max_buffer,
             baseline_enabled=self.baseline_enabled,
+            detection_profile=str(self.detection_profile).lower(),
         )
 
     def feature_config(self) -> FeatureConfig:

@@ -34,6 +34,14 @@ class PipelineConfig:
     ttl_seconds: float = 1800.0
     max_buffer: int = 10000
     baseline_enabled: bool = False
+    detection_profile: str = "standard"
+    sensitivity_profile: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.sensitivity_profile is not None:
+            self.detection_profile = str(self.sensitivity_profile)
+        else:
+            self.sensitivity_profile = str(self.detection_profile)
 
 
 @dataclass
@@ -240,6 +248,9 @@ class StreamPipeline:
 
         self.last_event = event
         self.last_features = features
+        active_profile = str(self.config.detection_profile or self.config.sensitivity_profile or "standard")
+        features["detection_profile"] = active_profile
+        features["sensitivity_profile"] = active_profile
         s1_start = time.perf_counter()
         detections = evaluate_detectors(event, features)
         self.metrics._stage1_ms.append((time.perf_counter() - s1_start) * 1000.0)

@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  AlertCircle,
   ChevronDown,
   ChevronRight,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pause,
   Play,
+  Radio,
   RotateCcw,
   Search,
   Shield,
   Sun,
   Upload,
+  X,
 } from 'lucide-react'
 import { api } from './api'
 import { AlertsTab } from './components/AlertsTab'
@@ -28,23 +33,50 @@ const TABS: { id: TabId; label: string }[] = [
   { id: 'benchmark', label: 'Benchmark & Safety' },
 ]
 
+interface ToastState {
+  msg: string
+  undoLabel?: string
+  onUndo?: () => Promise<void>
+}
+
+function readUrlState() {
+  const sp = new URLSearchParams(window.location.search)
+  const rawTab = sp.get('tab') as TabId | null
+  const tab: TabId = rawTab && TABS.some((t) => t.id === rawTab) ? rawTab : 'monitor'
+  const filter = sp.get('filter') || ''
+  const source = sp.get('source') || ''
+  const profile = sp.get('profile') || ''
+  const windowParam = sp.get('window') || 'all'
+  return { tab, filter, source, profile, windowParam }
+}
+
 export function App() {
+  const initUrl = readUrlState()
   const [dark, setDark] = useState<boolean>(() => localStorage.getItem('dg-theme') !== 'light')
-  const [tab, setTab] = useState<TabId>('monitor')
+  const [tab, setTab] = useState<TabId>(initUrl.tab)
   const [overview, setOverview] = useState<OverviewResponse | null>(null)
-  const [timeWindow, setTimeWindow] = useState('all')
+  const [timeWindow, setTimeWindow] = useState(initUrl.windowParam)
   const [multiSensorOnly, setMultiSensorOnly] = useState(false)
   const [sevFilters, setSevFilters] = useState<string[]>([])
   const [search, setSearch] = useState('')
+  const [threatClassJump, setThreatClassJump] = useState<string>('')
+  const [trafficFilterJump, setTrafficFilterJump] = useState<string>(initUrl.filter)
+  const [followFlowKey, setFollowFlowKey] = useState<string | null>(null)
   const [cmdOpen, setCmdOpen] = useState(false)
   const [advOpen, setAdvOpen] = useState(false)
-  const [followFlowKey, setFollowFlowKey] = useState<string | null>(null)
-  const [toast, setToast] = useState<string | null>(null)
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => window.innerWidth >= 1120)
+  const [sensorMenuOpen, setSensorMenuOpen] = useState(false)
+  const [sseState, setSseState] = useState<'live' | 'reconnecting' | 'paused'>('reconnecting')
+  const [apiError, setApiError] = useState<string | null>(null)
+  const [toast, setToast] = useState<ToastState | null>(null)
+  const toastTimer = useRef<number | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const initialSourceApplied = useRef(false)
 
-  const flash = (msg: string) => {
-    setToast(msg)
-    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2400)
+  const flash = (msg: string, undo?: { label: string; fn: () => Promise<void> }) => {
+    if (toastTimer.current) window.clearTimeout(toastTimer.current)
+    setToast({ msg, undoLabel: undo?.label, onUndo: undo?.fn })
+    toastTimer.current = window.setTimeout(() => setToast(null), undo ? 5000 : 2600)
   }
 
   useEffect(() => {
@@ -52,33 +84,114 @@ export function App() {
     localStorage.setItem('dg-theme', dark ? 'dark' : 'light')
   }, [dark])
 
+  // Sync active tab, source, profile, traffic filter & time window to URL query params.
+  useEffect(() => {
+    const sp = new URLSearchParams(window.location.search)
+    sp.set('tab', tab)
+    if (overview?.source?.id && overview.source.id !== 'none') sp.set('source', overview.source.id)
+    if (overview?.detection_profile) sp.set('profile', overview.detection_profile)
+    if (trafficFilterJump) sp.set('filter', trafficFilterJump)
+    else sp.delete('filter')
+    if (timeWindow !== 'all') sp.set('window', timeWindow)
+    else sp.delete('window')
+    const next = `${window.location.pathname}?${sp.toString()}`
+    if (next !== `${window.location.pathname}${window.location.search}`) {
+      window.history.replaceState(null, '', next)
+    }
+  }, [tab, overview?.source?.id, overview?.detection_profile, trafficFilterJump, timeWindow])
+
+  // Handle browser back/forward
+  useEffect(() => {
+    const onPop = () => {
+      const s = readUrlState()
+      setTab(s.tab)
+      setTrafficFilterJump(s.filter)
+      setTimeWindow(s.windowParam)
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+
+  // Global keyboard shortcuts (Cmd+K, '/' focus search/filter, Esc close menus)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setCmdOpen((o) => !o)
+      } else if (e.key === '/' && !typing) {
+        e.preventDefault()
+        const filterEl = document.querySelector<HTMLInputElement>('input[aria-label="Display filter"]')
+        if (filterEl) filterEl.focus()
+        else setCmdOpen(true)
+      } else if (e.key === 'Escape') {
+        setSensorMenuOpen(false)
+        setCmdOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  // Initial load + live Server-Sent Events stream (loopback 127.0.0.1 only).
+  // Initial load + optional URL ?source=... + live SSE stream
   useEffect(() => {
     let active = true
-    api.overview(timeWindow, multiSensorOnly).then((ov) => {
-      if (active) setOverview(ov)
-    })
+    const bootstrap = async () => {
+      try {
+        if (!initialSourceApplied.current && (initUrl.source || initUrl.profile)) {
+          initialSourceApplied.current = true
+          try {
+            let latest: OverviewResponse | null = null
+            if (initUrl.source) {
+              latest = (await api.selectSource(initUrl.source)).overview
+            }
+            if (
+              initUrl.profile === 'standard' ||
+              initUrl.profile === 'balanced_live' ||
+              initUrl.profile === 'public_high_noise'
+            ) {
+              latest = (await api.selectProfile(initUrl.profile)).overview
+            }
+            if (active && latest) setOverview(latest)
+            setApiError(null)
+            return
+          } catch {
+            // fall through to current overview
+          }
+        }
+        initialSourceApplied.current = true
+        const ov = await api.overview(timeWindow, multiSensorOnly)
+        if (active) {
+          setOverview(ov)
+          setApiError(null)
+        }
+      } catch (err) {
+        if (active) setApiError(`API error: ${err instanceof Error ? err.message : 'Unable to reach 127.0.0.1:8000'}`)
+      }
+    }
+    bootstrap()
+
     const es = new EventSource(
       `/api/stream?time_window=${encodeURIComponent(timeWindow)}&multi_sensor_only=${multiSensorOnly}`
     )
+    es.onopen = () => {
+      if (active) setSseState('live')
+    }
     es.onmessage = (evt) => {
       try {
         const parsed = JSON.parse(evt.data) as OverviewResponse
-        if (active) setOverview(parsed)
+        if (active) {
+          setOverview(parsed)
+          setSseState(parsed.replay.running || parsed.source.id === 'live_network' ? 'live' : 'paused')
+          setApiError(null)
+        }
       } catch {
-        // ignore transient frame error
+        // ignore malformed transient frame
       }
+    }
+    es.onerror = () => {
+      if (active) setSseState('reconnecting')
     }
     return () => {
       active = false
@@ -87,15 +200,84 @@ export function App() {
   }, [timeWindow, multiSensorOnly])
 
   const handleTriage = async (alertId: string, label: string, note = '') => {
-    await api.triage(alertId, label, note)
-    setOverview(await api.overview(timeWindow, multiSensorOnly))
-    flash(`Saved locally: ${label.replace('_', ' ')}`)
+    try {
+      await api.triage(alertId, label, note)
+      setOverview(await api.overview(timeWindow, multiSensorOnly))
+      if (label === 'false_positive') {
+        flash('Marked false positive', {
+          label: 'Undo',
+          fn: async () => {
+            await api.triage(alertId, 'open', 'undone')
+            setOverview(await api.overview(timeWindow, multiSensorOnly))
+            flash('Reopened incident')
+          },
+        })
+      } else {
+        flash(`Saved: ${label.replace('_', ' ')}`)
+      }
+    } catch (err) {
+      setApiError(`Triage failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
   }
 
   const handleMutePattern = async (kind: 'cidr' | 'domain' | 'port' | 'ja4', value: string, threatClass?: string | null) => {
-    await api.mutePattern({ kind, value, threat_class: threatClass || null })
-    setOverview(await api.overview(timeWindow, multiSensorOnly))
-    flash(`Muted ${kind}=${value} (reversible)`)
+    try {
+      const res = await api.mutePattern({ kind, value, threat_class: threatClass || null })
+      const ruleId = res.rule?.id
+      setOverview(await api.overview(timeWindow, multiSensorOnly))
+      flash(`Muted ${kind}=${value}`, ruleId ? {
+        label: 'Undo',
+        fn: async () => {
+          await api.deleteAllowlist(ruleId)
+          setOverview(await api.overview(timeWindow, multiSensorOnly))
+          flash(`Unmuted ${kind}=${value}`)
+        },
+      } : undefined)
+    } catch (err) {
+      setApiError(`Mute failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  const handleSelectProfile = async (profile: 'standard' | 'balanced_live' | 'public_high_noise') => {
+    try {
+      const res = await api.selectProfile(profile)
+      setOverview(res.overview)
+      flash(`Profile: ${profile}`)
+    } catch (err) {
+      setApiError(`Profile error: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  const handleTogglePublicPreset = async (enabled: boolean) => {
+    try {
+      const res = await api.togglePublicWifiPreset(enabled)
+      setOverview(res.overview)
+      flash(
+        enabled ? 'Enabled Public Wi-Fi allowlist preset' : 'Removed Public Wi-Fi allowlist preset',
+        {
+          label: 'Undo',
+          fn: async () => {
+            const rev = await api.togglePublicWifiPreset(!enabled)
+            setOverview(rev.overview)
+            flash('Reverted Public Wi-Fi preset')
+          },
+        }
+      )
+    } catch (err) {
+      setApiError(`Preset error: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  const handleSelectSource = async (sourceId: string, label?: string) => {
+    try {
+      const res = await api.selectSource(sourceId)
+      setOverview(res.overview)
+      setFollowFlowKey(null)
+      setApiError(null)
+      if (label) flash(`Loaded ${label}`)
+    } catch (err) {
+      setApiError(`Source error: ${err instanceof Error ? err.message : String(err)}`)
+    }
   }
 
   const handleFollowFlow = (flowKey: string) => {
@@ -103,11 +285,22 @@ export function App() {
     setTab('traffic')
   }
 
+  const handleJumpClass = (threatClass: string) => {
+    setThreatClassJump(threatClass)
+    setTab('alerts')
+  }
+
+  const handleJumpTrafficFilter = (expr: string) => {
+    setTrafficFilterJump(expr)
+    setTab('traffic')
+  }
+
   const toggleSev = (s: string) => {
     setSevFilters((prev) => (prev.includes(s) ? prev.filter((x) => x !== s) : [...prev, s]))
   }
 
-  // Quiet neutral when healthy; colored dot ONLY when degraded/warning.
+  const sensors = overview?.sensors || []
+  const degradedCount = sensors.filter((s) => s.status === 'warn' || s.status === 'error' || s.status === 'down').length
   const statusDot = (st: string) => {
     if (st === 'warn') return 'var(--high)'
     if (st === 'error' || st === 'down') return 'var(--crit)'
@@ -117,41 +310,91 @@ export function App() {
 
   return (
     <div className="min-h-screen flex flex-col" style={{ background: 'var(--bg)', color: 'var(--text)' }}>
-      {/* Single Compact Top App Bar (no profile icon, no fake version badge) */}
+      {/* Clean Single Top App Bar */}
       <header
-        className="h-12 px-3 flex items-center justify-between gap-2 sticky top-0 z-30"
+        className="h-12 px-3.5 flex items-center justify-between gap-2 sticky top-0 z-30"
         style={{ background: 'var(--sidebar)', borderBottom: '1px solid var(--border)' }}
       >
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={() => setSidebarOpen((o) => !o)}
+            className="dg-btn w-7 h-7 flex items-center justify-center cursor-pointer"
+            aria-label={sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
+            title={sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
+          >
+            {sidebarOpen ? <PanelLeftClose size={13} /> : <PanelLeftOpen size={13} />}
+          </button>
           <Shield size={16} />
           <span className="text-[13.5px] font-semibold tracking-tight">DiodeGuard</span>
           <span
-            className="mono text-[9.5px] px-1.5 py-0.5 rounded uppercase inline-flex items-center gap-1.5"
-            style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-2)' }}
+            className="mono text-[9.5px] px-1.5 py-0.5 rounded uppercase"
+            style={{ background: 'var(--surface-2)', color: 'var(--text-2)' }}
           >
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${overview?.replay.running ? 'animate-pulse' : ''}`}
-              style={{ background: overview?.replay.running ? 'var(--ok)' : 'var(--text-3)' }}
-            />
-            {overview?.source.mode || 'LIVE NETWORK'} · 1-WAY
+            {overview?.source.mode || 'IDLE'}
+          </span>
+          {/* Visible SSE Status Pill */}
+          <span
+            className="hidden sm:inline-flex items-center gap-1 mono text-[9.5px] px-1.5 py-0.5 rounded"
+            style={{ color: sseState === 'reconnecting' ? 'var(--high)' : 'var(--text-3)' }}
+            title="Local Server-Sent Events stream status (127.0.0.1)"
+          >
+            <Radio size={10} className={sseState === 'reconnecting' ? 'animate-pulse' : ''} />
+            {sseState === 'live' ? 'Live' : sseState === 'reconnecting' ? 'Reconnecting…' : 'Paused'}
           </span>
         </div>
 
-        {/* Real Sensor Health Strip (quiet neutral when healthy) */}
-        <div className="hidden xl:flex items-center gap-3 text-[10.5px] mono overflow-hidden" style={{ color: 'var(--text-2)' }}>
-          {(overview?.sensors || []).slice(0, 5).map((s) => (
-            <span key={s.name} className="inline-flex items-center gap-1.5 whitespace-nowrap">
-              <span className="w-1.5 h-1.5 rounded-full" style={{ background: statusDot(s.status) }} />
-              <strong style={{ color: s.status === 'warn' ? 'var(--high)' : 'var(--text-2)', fontWeight: 500 }}>{s.name}</strong>
-              <span style={{ color: 'var(--text-3)' }}>{s.detail}</span>
-            </span>
-          ))}
-        </div>
-
+        {/* Right Header Controls: Single Sensor Pill · Single Time Window · Passive Pill · Cmd+K · Theme */}
         <div className="flex items-center gap-2 shrink-0">
+          <div className="relative">
+            <button
+              onClick={() => setSensorMenuOpen((o) => !o)}
+              className="dg-btn px-2 py-1 text-[10.5px] mono inline-flex items-center gap-1.5 cursor-pointer"
+              aria-label="Sensor health details"
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full"
+                style={{ background: degradedCount > 0 ? 'var(--high)' : 'var(--text-3)' }}
+              />
+              {degradedCount > 0 ? `${degradedCount} degraded` : 'Sensors OK'}
+            </button>
+            {sensorMenuOpen && (
+              <div
+                className="absolute right-0 top-full mt-1.5 w-64 rounded-lg p-2.5 z-40 shadow-xl space-y-1.5"
+                style={{ background: 'var(--surface)', border: '1px solid var(--border-strong)' }}
+              >
+                <div className="text-[10px] uppercase tracking-wider px-1" style={{ color: 'var(--text-3)' }}>
+                  Passive Sidecar &amp; Local Health
+                </div>
+                {sensors.map((s) => (
+                  <div key={s.name} className="flex items-center justify-between gap-2 px-1 py-1 text-[11px] mono">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full" style={{ background: statusDot(s.status) }} />
+                      <span style={{ color: 'var(--text)' }}>{s.name}</span>
+                    </span>
+                    <span className="truncate max-w-[130px]" style={{ color: 'var(--text-3)' }} title={s.detail}>
+                      {s.detail}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <select
+            value={timeWindow}
+            onChange={(e) => setTimeWindow(e.target.value)}
+            className="dg-btn px-2 py-1 text-[11px] mono outline-none cursor-pointer"
+            aria-label="Time window"
+          >
+            <option value="all">All events</option>
+            <option value="15m">Last 15m</option>
+            <option value="5m">Last 5m</option>
+            <option value="1m">Last 1m</option>
+          </select>
+
           <span
-            className="hidden sm:inline-block mono text-[9.5px] px-2 py-1 rounded uppercase tracking-wider"
-            style={{ background: 'var(--surface-2)', border: '1px solid var(--border-strong)', color: 'var(--text-2)' }}
+            className="hidden lg:inline-block mono text-[9.5px] px-2 py-1 rounded uppercase tracking-wider"
+            style={{ background: 'var(--surface-2)', color: 'var(--text-3)' }}
           >
             PASSIVE · NO DECRYPT · READ-ONLY
           </span>
@@ -159,12 +402,13 @@ export function App() {
             onClick={() => setCmdOpen(true)}
             className="dg-btn px-2 py-1 text-[11px] flex items-center gap-1.5 cursor-pointer"
             aria-label="Quick search"
+            title="Quick search (⌘K or /)"
           >
             <Search size={12} /> <span className="hidden md:inline mono text-[10px]" style={{ color: 'var(--text-3)' }}>⌘K</span>
           </button>
           <button
             onClick={() => setDark((d) => !d)}
-            className="dg-btn w-8 h-7 flex items-center justify-center cursor-pointer"
+            className="dg-btn w-7 h-7 flex items-center justify-center cursor-pointer"
             aria-label="Toggle theme"
           >
             {dark ? <Sun size={13} /> : <Moon size={13} />}
@@ -172,206 +416,185 @@ export function App() {
         </div>
       </header>
 
-      {overview && overview.source.mode !== 'LIVE NETWORK' && (
+      {apiError && (
         <div
-          className="px-3 py-1.5 text-[10.5px] flex flex-wrap items-center gap-x-2 gap-y-0.5"
-          style={{ background: 'var(--surface-2)', borderBottom: '1px solid var(--border-strong)', color: 'var(--text-2)' }}
-          role="note"
-          aria-label="Non-live source disclosure"
+          className="px-4 py-1.5 flex items-center justify-between text-[11.5px] mono"
+          style={{ background: 'var(--surface-2)', borderBottom: '1px solid var(--crit)', color: 'var(--crit)' }}
+          role="alert"
         >
-          <span className="mono uppercase tracking-wider text-[9.5px] px-1.5 py-0.5 rounded" style={{ background: 'var(--surface)', border: '1px solid var(--border-strong)', color: 'var(--high)' }}>
-            Not live production
-          </span>
-          <span>
-            <strong>{overview.source.id === 'upload' ? 'Uploaded capture metadata' : overview.source.mode === 'LAB CORPUS' ? 'Lab corpus replay' : 'Demo / local replay'}:</strong>{' '}
-            {overview.source.label} ({overview.source.filename}) — local test data, not a live production network.
-          </span>
-          <span style={{ color: 'var(--text-3)' }}>
-            Demo traffic, uploaded capture metadata, and ML simulation results are local artifacts · no production-accuracy claim.
-          </span>
+          <span className="inline-flex items-center gap-1.5"><AlertCircle size={13} /> {apiError}</span>
+          <button onClick={() => setApiError(null)} className="cursor-pointer" aria-label="Dismiss error"><X size={13} /></button>
         </div>
       )}
 
       <div className="flex-1 flex min-h-0">
-        {/* Compact Sidebar */}
-        <aside
-          className="w-52 shrink-0 flex flex-col justify-between p-2.5 hidden md:flex"
-          style={{ background: 'var(--sidebar)', borderRight: '1px solid var(--border)' }}
-        >
-          <div className="space-y-3.5">
-            <div>
-              <div className="text-[10px] uppercase tracking-wider px-1.5 mb-1" style={{ color: 'var(--text-3)' }}>Source</div>
-              <div className="space-y-0.5">
-                {(overview?.sources || []).map((src) => {
-                  const active = overview?.source.id === src.id
-                  return (
-                    <button
-                      key={src.id}
-                      onClick={async () => {
-                        const res = await api.selectSource(src.id)
-                        setOverview(res.overview)
-                        setFollowFlowKey(null)
-                        flash(`Loaded ${src.label}`)
-                      }}
-                      className="w-full text-left px-2 py-1.5 rounded text-[12px] cursor-pointer truncate"
-                      style={{
-                        background: active ? 'var(--surface-2)' : 'transparent',
-                        border: active ? '1px solid var(--border-strong)' : '1px solid transparent',
-                        color: active ? 'var(--text)' : 'var(--text-2)',
-                        fontWeight: active ? 500 : 400,
-                      }}
-                    >
-                      {src.label}
-                    </button>
-                  )
-                })}
+        {/* Collapsible Minimal Sidebar */}
+        {sidebarOpen && (
+          <aside
+            className="w-48 shrink-0 flex flex-col justify-between p-2.5"
+            style={{ background: 'var(--sidebar)', borderRight: '1px solid var(--border)' }}
+          >
+            <div className="space-y-4">
+              <div>
+                <div className="text-[10px] uppercase tracking-wider px-2 mb-1.5" style={{ color: 'var(--text-3)' }}>Source</div>
+                <div className="space-y-0.5">
+                  {(overview?.sources || []).map((src) => {
+                    const active = overview?.source.id === src.id
+                    return (
+                      <button
+                        key={src.id}
+                        onClick={() => handleSelectSource(src.id, src.label)}
+                        className="w-full text-left px-2 py-1.5 rounded-md text-[12px] cursor-pointer truncate transition-colors"
+                        style={{
+                          background: active ? 'var(--surface-2)' : 'transparent',
+                          color: active ? 'var(--text)' : 'var(--text-2)',
+                          fontWeight: active ? 500 : 400,
+                        }}
+                      >
+                        {src.label}
+                      </button>
+                    )
+                  })}
+                  <button
+                    onClick={() => fileRef.current?.click()}
+                    className="w-full text-left px-2 py-1.5 rounded-md text-[12px] flex items-center gap-1.5 cursor-pointer"
+                    style={{ color: 'var(--text-2)' }}
+                  >
+                    <Upload size={12} /> Upload PCAP
+                  </button>
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept=".pcap,.pcapng,.cap"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0]
+                      if (f) {
+                        try {
+                          const res = await api.uploadCapture(f)
+                          setOverview(res.overview)
+                          flash(`Uploaded ${f.name}`)
+                        } catch (err) {
+                          setApiError(`Upload failed: ${err instanceof Error ? err.message : String(err)}`)
+                        }
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5 px-0.5">
                 <button
-                  onClick={() => fileRef.current?.click()}
-                  className="w-full text-left px-2 py-1.5 rounded text-[12px] flex items-center gap-1.5 cursor-pointer"
-                  style={{ color: 'var(--text-2)' }}
-                >
-                  <Upload size={12} /> Upload PCAP
-                </button>
-                <input
-                  ref={fileRef}
-                  type="file"
-                  accept=".pcap,.pcapng,.cap"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0]
-                    if (f) {
-                      const res = await api.uploadCapture(f)
-                      setOverview(res.overview)
-                      flash(`Uploaded ${f.name}`)
+                  onClick={async () => {
+                    try {
+                      await api.replayControl('load_latest_spool')
+                      setOverview(await api.overview(timeWindow, multiSensorOnly))
+                      flash('Loaded latest spool')
+                    } catch {
+                      flash('No spool capture found')
                     }
                   }}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <button
-                onClick={async () => {
-                  try {
-                    await api.replayControl('load_latest_spool')
-                    flash('Loaded latest spool')
-                  } catch {
-                    flash('No spool capture found')
-                  }
-                  setOverview(await api.overview(timeWindow, multiSensorOnly))
-                }}
-                className="dg-btn-primary w-full py-1.5 text-[11.5px] cursor-pointer"
-              >
-                Load latest spool
-              </button>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  onClick={async () => {
-                    await api.replayControl(overview?.replay.running ? 'pause' : 'play')
-                    setOverview(await api.overview(timeWindow, multiSensorOnly))
-                  }}
-                  className="dg-btn py-1.5 text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+                  className="dg-btn-primary w-full py-1.5 text-[11.5px] cursor-pointer"
                 >
-                  {overview?.replay.running ? <Pause size={11} /> : <Play size={11} />}
-                  {overview?.replay.running ? 'Pause' : 'Play'}
+                  Load latest spool
                 </button>
-                <button
-                  onClick={async () => {
-                    await api.replayControl('reset')
-                    setOverview(await api.overview(timeWindow, multiSensorOnly))
-                  }}
-                  className="dg-btn py-1.5 text-[11px] flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <RotateCcw size={11} /> Reset
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    onClick={async () => {
+                      await api.replayControl(overview?.replay.running ? 'pause' : 'play')
+                      setOverview(await api.overview(timeWindow, multiSensorOnly))
+                    }}
+                    className="dg-btn py-1.5 text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    {overview?.replay.running ? <Pause size={11} /> : <Play size={11} />}
+                    {overview?.replay.running ? 'Pause' : 'Play'}
+                  </button>
+                  <button
+                    onClick={async () => {
+                      await api.replayControl('reset')
+                      setOverview(await api.overview(timeWindow, multiSensorOnly))
+                    }}
+                    className="dg-btn py-1.5 text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw size={11} /> Reset
+                  </button>
+                </div>
+                <button onClick={() => setAdvOpen((o) => !o)} className="flex items-center gap-1 text-[10.5px] px-1 pt-0.5 cursor-pointer" style={{ color: 'var(--text-3)' }}>
+                  {advOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />} Advanced ({overview?.replay.index ?? 0}/{overview?.replay.total_events ?? 0})
                 </button>
-              </div>
-              <button onClick={() => setAdvOpen((o) => !o)} className="flex items-center gap-1 text-[10.5px] px-1 cursor-pointer" style={{ color: 'var(--text-3)' }}>
-                {advOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />} Advanced ({overview?.replay.index ?? 0}/{overview?.replay.total_events ?? 0})
-              </button>
-              {advOpen && (
-                <div className="space-y-1.5">
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button onClick={async () => { await api.replayControl('step', 10); setOverview(await api.overview(timeWindow, multiSensorOnly)) }} className="dg-btn py-1 text-[10.5px] cursor-pointer">Step +10</button>
-                    <button onClick={async () => { await api.replayControl('finish'); setOverview(await api.overview(timeWindow, multiSensorOnly)) }} className="dg-btn py-1 text-[10.5px] cursor-pointer">Finish</button>
-                  </div>
-                  <div>
-                    <div className="text-[10px] uppercase tracking-wider px-1 mb-1" style={{ color: 'var(--text-3)' }}>Speed · Events/tick</div>
-                    <div className="flex gap-1">
-                      {[1, 4, 8, 16, 32].map((n) => {
-                        const active = (overview?.replay.tick_events ?? 8) === n
-                        return (
-                          <button
-                            key={n}
-                            onClick={async () => {
-                              await api.replayControl('set_speed', n)
-                              setOverview(await api.overview(timeWindow, multiSensorOnly))
-                              flash(`Replay speed: ${n} events/tick`)
-                            }}
-                            className={active ? 'dg-btn-primary flex-1 py-0.5 text-[10px] mono cursor-pointer' : 'dg-btn flex-1 py-0.5 text-[10px] mono cursor-pointer'}
-                          >
-                            {n}
-                          </button>
-                        )
-                      })}
+                {advOpen && (
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button onClick={async () => { await api.replayControl('step', 10); setOverview(await api.overview(timeWindow, multiSensorOnly)) }} className="dg-btn py-1 text-[10.5px] cursor-pointer">Step +10</button>
+                      <button onClick={async () => { await api.replayControl('finish'); setOverview(await api.overview(timeWindow, multiSensorOnly)) }} className="dg-btn py-1 text-[10.5px] cursor-pointer">Finish</button>
                     </div>
                   </div>
+                )}
+              </div>
+
+              <div className="space-y-2 pt-3" style={{ borderTop: '1px solid var(--border)' }}>
+                <div className="text-[10px] uppercase tracking-wider px-2" style={{ color: 'var(--text-3)' }}>Profile</div>
+                <div className="px-1">
+                  <select
+                    value={overview?.detection_profile || overview?.sensitivity_profile || 'balanced_live'}
+                    onChange={(e) => void handleSelectProfile(e.target.value as 'standard' | 'balanced_live' | 'public_high_noise')}
+                    className="dg-btn w-full px-2 py-1 text-[11px] mono outline-none cursor-pointer"
+                    aria-label="Detection profile"
+                  >
+                    <option value="standard">standard (fixtures)</option>
+                    <option value="balanced_live">balanced_live (Wi-Fi)</option>
+                    <option value="public_high_noise">public_high_noise</option>
+                  </select>
                 </div>
-              )}
-            </div>
-
-            <div className="space-y-2 pt-2" style={{ borderTop: '1px solid var(--border)' }}>
-              <div className="text-[10px] uppercase tracking-wider px-1" style={{ color: 'var(--text-3)' }}>Severity</div>
-              <div className="flex flex-wrap gap-1">
-                {['critical', 'high', 'medium', 'low'].map((s) => {
-                  const on = sevFilters.includes(s)
-                  return (
-                    <button
-                      key={s}
-                      onClick={() => toggleSev(s)}
-                      className={on ? 'dg-btn-primary px-2 py-0.5 text-[10.5px] capitalize cursor-pointer' : 'dg-btn px-2 py-0.5 text-[10.5px] capitalize cursor-pointer'}
-                    >
-                      {s}
-                    </button>
-                  )
-                })}
+                <label className="flex items-center justify-between px-2 pt-0.5 text-[11px] cursor-pointer" style={{ color: 'var(--text-2)' }}>
+                  <span title="Audited, reversible allowlist for multicast, mDNS/SSDP/LLMNR, DHCP, NTP, and top CDN eTLD+1.">Public Wi-Fi preset</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(overview?.public_wifi_preset_enabled)}
+                    onChange={(e) => void handleTogglePublicPreset(e.target.checked)}
+                  />
+                </label>
               </div>
-              <label className="flex items-center justify-between px-1 pt-1 text-[11.5px] cursor-pointer" style={{ color: 'var(--text-2)' }}>
-                <span>Multi-sensor only</span>
-                <input type="checkbox" checked={multiSensorOnly} onChange={(e) => setMultiSensorOnly(e.target.checked)} />
-              </label>
-              <div className="pt-1">
-                <div className="text-[10px] uppercase tracking-wider px-1 mb-1" style={{ color: 'var(--text-3)' }}>Time Window</div>
-                <select
-                  value={timeWindow}
-                  onChange={(e) => setTimeWindow(e.target.value)}
-                  className="dg-btn w-full px-2 py-1 text-[11px] mono outline-none"
-                  aria-label="Sidebar time window"
-                >
-                  <option value="all">All events</option>
-                  <option value="15m">Last 15m</option>
-                  <option value="5m">Last 5m</option>
-                  <option value="1m">Last 1m</option>
-                </select>
+
+              <div className="space-y-2 pt-3" style={{ borderTop: '1px solid var(--border)' }}>
+                <div className="text-[10px] uppercase tracking-wider px-2" style={{ color: 'var(--text-3)' }}>Severity</div>
+                <div className="flex flex-wrap gap-1 px-1">
+                  {['critical', 'high', 'medium', 'low'].map((s) => {
+                    const on = sevFilters.includes(s)
+                    return (
+                      <button
+                        key={s}
+                        onClick={() => toggleSev(s)}
+                        className={on ? 'dg-btn-primary px-2 py-0.5 text-[10.5px] capitalize cursor-pointer' : 'dg-btn px-2 py-0.5 text-[10.5px] capitalize cursor-pointer'}
+                      >
+                        {s}
+                      </button>
+                    )
+                  })}
+                </div>
+                <label className="flex items-center justify-between px-2 pt-1 text-[11.5px] cursor-pointer" style={{ color: 'var(--text-2)' }}>
+                  <span title="Filter to alerts corroborated by ≥2 passive sensors (e.g. DiodeGuard + Suricata)">Multi-sensor only</span>
+                  <input type="checkbox" checked={multiSensorOnly} onChange={(e) => setMultiSensorOnly(e.target.checked)} />
+                </label>
               </div>
             </div>
-          </div>
 
-          <div className="pt-2.5 text-[10.5px] mono" style={{ borderTop: '1px solid var(--border)', color: 'var(--text-3)' }}>
-            0 sockets · 0 payloads stored
-          </div>
-        </aside>
+            <div className="pt-2.5 text-[10.5px] mono px-1" style={{ borderTop: '1px solid var(--border)', color: 'var(--text-3)' }}>
+              0 sockets · 0 payloads
+            </div>
+          </aside>
+        )}
 
         {/* Main Workspace */}
         <main className="flex-1 min-w-0 flex flex-col">
-          {/* Tab Strip */}
-          <nav className="px-4 flex items-center gap-4 overflow-x-auto" style={{ borderBottom: '1px solid var(--border)' }}>
+          <nav className="px-5 flex items-center gap-5 overflow-x-auto" style={{ borderBottom: '1px solid var(--border)' }}>
             {TABS.map((t) => {
               const active = tab === t.id
               return (
                 <button
                   key={t.id}
                   onClick={() => setTab(t.id)}
-                  className="py-2.5 text-[12.5px] whitespace-nowrap cursor-pointer"
+                  className="py-2.5 text-[12.5px] whitespace-nowrap cursor-pointer transition-colors"
                   style={{
                     color: active ? 'var(--text)' : 'var(--text-3)',
                     fontWeight: active ? 500 : 400,
@@ -384,53 +607,99 @@ export function App() {
             })}
           </nav>
 
-          <div className="flex-1 p-3.5 max-w-[1440px] w-full mx-auto">
-            {tab === 'monitor' && overview && (
-              <MonitorTab
-                data={overview}
-                onTriage={handleTriage}
-                onMutePattern={handleMutePattern}
-                onFollowFlow={handleFollowFlow}
-                onCopy={flash}
-                timeWindow={timeWindow}
-                onTimeWindow={setTimeWindow}
-              />
+          <div className="flex-1 px-5 py-4 max-w-[1440px] w-full mx-auto">
+            {!overview ? (
+              <div className="space-y-4">
+                <div className="dg-skeleton h-16 w-full" />
+                <div className="grid grid-cols-1 lg:grid-cols-[2.2fr_1fr] gap-4">
+                  <div className="dg-skeleton h-[280px]" />
+                  <div className="dg-skeleton h-[280px]" />
+                </div>
+              </div>
+            ) : overview.source.id === 'none' && tab === 'monitor' ? (
+              <div className="dg-card p-10 text-center space-y-4 my-6">
+                <div className="text-[16px] font-semibold">No capture source loaded yet</div>
+                <div className="text-[12.5px]" style={{ color: 'var(--text-3)' }}>
+                  Choose a passive local source below to start streaming metadata (zero payloads stored).
+                </div>
+                <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+                  <button onClick={() => handleSelectSource('live_network', 'Live Network')} className="dg-btn-primary px-4 py-2 text-[12.5px] cursor-pointer">
+                    Start Live Capture
+                  </button>
+                  <button onClick={() => handleSelectSource('wire_demo', 'Wire Demo')} className="dg-btn px-4 py-2 text-[12.5px] cursor-pointer">
+                    Load Wire Demo
+                  </button>
+                  <button onClick={() => handleSelectSource('heavy_corpus', 'Heavy Lab Corpus')} className="dg-btn px-4 py-2 text-[12.5px] cursor-pointer">
+                    Load Heavy Lab Corpus
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {tab === 'monitor' && (
+                  <MonitorTab
+                    data={overview}
+                    onTriage={handleTriage}
+                    onMutePattern={handleMutePattern}
+                    onFollowFlow={handleFollowFlow}
+                    onJumpClass={handleJumpClass}
+                    onJumpTrafficFilter={handleJumpTrafficFilter}
+                    onCopy={flash}
+                  />
+                )}
+                {tab === 'alerts' && (
+                  <AlertsTab
+                    severityFilter={sevFilters.join(',')}
+                    threatClassFilter={threatClassJump}
+                    onClearThreatClass={() => setThreatClassJump('')}
+                    multiSensorOnly={multiSensorOnly}
+                    timeWindow={timeWindow}
+                    search={search}
+                    onClearSearch={() => setSearch('')}
+                    onTriage={handleTriage}
+                    onMutePattern={handleMutePattern}
+                    onFollowFlow={handleFollowFlow}
+                    onCopy={flash}
+                  />
+                )}
+                {tab === 'traffic' && (
+                  <TrafficTab
+                    initialFollowFlow={followFlowKey}
+                    onClearFollowFlow={() => setFollowFlowKey(null)}
+                    initialFilter={trafficFilterJump}
+                    onFilterChange={setTrafficFilterJump}
+                  />
+                )}
+                {tab === 'ml' && <MLTab />}
+                {tab === 'benchmark' && <BenchmarkTab />}
+              </>
             )}
-            {tab === 'alerts' && (
-              <AlertsTab
-                severityFilter={sevFilters.join(',')}
-                multiSensorOnly={multiSensorOnly}
-                timeWindow={timeWindow}
-                search={search}
-                onClearSearch={() => setSearch('')}
-                onTriage={handleTriage}
-                onMutePattern={handleMutePattern}
-                onFollowFlow={handleFollowFlow}
-                onCopy={flash}
-              />
-            )}
-            {tab === 'traffic' && (
-              <TrafficTab
-                initialFollowFlow={followFlowKey}
-                onClearFollowFlow={() => setFollowFlowKey(null)}
-              />
-            )}
-            {tab === 'ml' && <MLTab />}
-            {tab === 'benchmark' && <BenchmarkTab />}
           </div>
 
-          <footer className="px-4 py-2 text-[10.5px] mono" style={{ borderTop: '1px solid var(--border)', color: 'var(--text-3)' }}>
-            DiodeGuard · passive metadata-only monitor · 127.0.0.1 loopback · local metrics are not field accuracy claims.
+          <footer className="px-5 py-2 text-[10.5px] mono" style={{ borderTop: '1px solid var(--border)', color: 'var(--text-3)' }}>
+            DiodeGuard · passive metadata-only · 127.0.0.1 loopback · local metrics are not field accuracy claims.
           </footer>
         </main>
       </div>
 
       {toast && (
         <div
-          className="fixed bottom-4 right-4 z-50 mono text-[11px] px-3 py-2 rounded shadow-lg"
+          className="fixed bottom-4 right-4 z-50 mono text-[11.5px] px-3.5 py-2 rounded-lg shadow-xl flex items-center gap-3"
           style={{ background: 'var(--surface)', border: '1px solid var(--border-strong)', color: 'var(--text)' }}
         >
-          {toast}
+          <span>{toast.msg}</span>
+          {toast.undoLabel && toast.onUndo && (
+            <button
+              onClick={async () => {
+                const fn = toast.onUndo!
+                setToast(null)
+                await fn()
+              }}
+              className="dg-btn-primary px-2 py-0.5 text-[10.5px] cursor-pointer"
+            >
+              {toast.undoLabel}
+            </button>
+          )}
         </div>
       )}
 

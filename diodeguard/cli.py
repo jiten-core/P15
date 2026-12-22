@@ -17,6 +17,9 @@ def _apply_runtime_overrides(pipeline: StreamPipeline, args: argparse.Namespace)
     if args.suppression_seconds is not None:
         pipeline.config.suppression_seconds = max(0.0, float(args.suppression_seconds))
         pipeline.deduplicator.window_seconds = pipeline.config.suppression_seconds
+    if getattr(args, "profile", None):
+        pipeline.config.detection_profile = str(args.profile)
+        pipeline.config.sensitivity_profile = str(args.profile)
     if args.baseline_enabled is not None:
         pipeline.config.baseline_enabled = bool(args.baseline_enabled)
         if args.baseline_enabled and pipeline.baseline is None:
@@ -57,6 +60,12 @@ def main() -> None:
     parser.add_argument(
         "--checkpoint-out", default=None,
         help="save pipeline state after replay for a later restart",
+    )
+    parser.add_argument(
+        "--profile",
+        choices=("standard", "balanced_live", "public_high_noise"),
+        default=None,
+        help="detection sensitivity profile (default: standard)",
     )
     parser.add_argument(
         "--baseline-enabled",

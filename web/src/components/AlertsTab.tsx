@@ -5,6 +5,8 @@ import type { AlertItem, AllowlistRule, IncidentsResponse } from '../types'
 
 interface Props {
   severityFilter: string
+  threatClassFilter: string
+  onClearThreatClass: () => void
   multiSensorOnly: boolean
   timeWindow: string
   search: string
@@ -15,38 +17,15 @@ interface Props {
   onCopy: (msg: string) => void
 }
 
-type IncTab = 'actionable' | 'muted' | 'escalated' | 'all'
+type IncTab = 'actionable' | 'baseline_learning' | 'muted' | 'escalated' | 'all'
 
-function plainEnglishSummary(a: AlertItem): string {
-  const ev = (a.evidence_features || {}) as Record<string, unknown>
-  const src = a.src_ip || 'unknown source'
-  const dst = a.dst_ip || 'destination'
-  if (a.threat_class === 'dga_dns_tunnelling') {
-    if (ev.dns_query_length == null && ev.dns_query_entropy == null) {
-      return a.explanation || `DNS anomaly from ${src} flagged by ${a.detector_id} — query metadata only.`
-    }
-    return `${ev.dns_query_length ?? '?'}‑char DNS query (${ev.record_type ?? 'DNS'}, entropy ${ev.dns_query_entropy ?? '?'}) from ${src} flagged by ${a.detector_id} — query metadata only.`
-  }
-  if (a.threat_class === 'ddos') {
-    return `Traffic burst toward ${dst} (${ev.flows_per_sec ?? '?'} ev/s, ${ev.unique_sources ?? '?'} sources, SYN ratio ${ev.syn_ratio ?? '0'}) — metadata only.`
-  }
-  if (a.threat_class === 'c2_beaconing') {
-    return `Periodic flow pattern ${src} → ${dst} (mean gap ${ev.pair_interarrival_mean_s ?? '?'}s, CV ${ev.pair_interarrival_cv ?? '?'}) — metadata only.`
-  }
-  if (a.threat_class === 'reconnaissance') {
-    return `Single source ${src} fanned out across ${ev.source_host_fanout ?? '?'} hosts / ${ev.source_port_fanout ?? '?'} ports — metadata only.`
-  }
-  if (a.threat_class === 'encrypted_session_anomaly') {
-    return `Encrypted TLS/QUIC session metadata anomaly ${src} → ${dst} (JA3/JA4/JA3S) — payload NOT decrypted.`
-  }
-  if (a.threat_class === 'data_exfiltration') {
-    return `Asymmetric outbound transfer ${src} → ${dst} (out/in ratio ${ev.out_in_byte_ratio ?? '?'}) — metadata only.`
-  }
-  return a.explanation || 'Structured passive metadata alert.'
-}
+const SENSOR_TIP =
+  'Sensor consensus: DG = DiodeGuard passive core · Z = Zeek metadata logs · S = Suricata EVE alerts.'
 
 export function AlertsTab({
   severityFilter,
+  threatClassFilter,
+  onClearThreatClass,
   multiSensorOnly,
   timeWindow,
   search,
@@ -56,7 +35,7 @@ export function AlertsTab({
   onFollowFlow,
   onCopy,
 }: Props) {
-  const [subTab, setSubTab] = useState<IncTab>('all')
+  const [subTab, setSubTab] = useState<IncTab>('actionable')
   const [incResp, setIncResp] = useState<IncidentsResponse | null>(null)
   const [selected, setSelected] = useState<AlertItem | null>(null)
   const [viewMode, setViewMode] = useState<'fields' | 'json'>('fields')
@@ -73,12 +52,15 @@ export function AlertsTab({
       const res = await api.incidents({
         tab: subTab,
         severity: severityFilter,
+        threat_class: threatClassFilter || undefined,
         multi_sensor_only: multiSensorOnly,
         time_window: timeWindow,
         search,
       })
       setIncResp(res)
-      setSelected((prev) => res.incidents.find((a) => (a.incident_id || a.id) === (prev?.incident_id || prev?.id)) || res.incidents[0] || null)
+      setSelected((prev) =>
+        prev ? res.incidents.find((a) => (a.incident_id || a.id) === (prev.incident_id || prev.id)) || null : null
+      )
       const al = await api.allowlist()
       setAllowlistRules(al.rules)
     } finally {
@@ -87,11 +69,11 @@ export function AlertsTab({
   }
 
   useEffect(() => {
-    reload()
-  }, [subTab, severityFilter, multiSensorOnly, timeWindow, search])
+    void reload()
+  }, [subTab, severityFilter, threatClassFilter, multiSensorOnly, timeWindow, search])
 
   const incidents = incResp?.incidents || []
-  const counts = incResp?.tab_counts || { actionable: 0, muted: 0, escalated: 0, all: 0 }
+  const counts = incResp?.tab_counts || { actionable: 0, baseline_learning: 0, muted: 0, escalated: 0, all: 0 }
 
   const ruleText = selected?.advisory_mitigation
     ? {
@@ -119,50 +101,21 @@ export function AlertsTab({
 
   const exportUrl = api.alertsExportUrl({
     severity: severityFilter,
+    threat_class: threatClassFilter || undefined,
     multi_sensor_only: multiSensorOnly,
     time_window: timeWindow,
     search,
   })
 
   return (
-    <div className="space-y-3">
-      {/* Compact Admin Data Visibility Strip */}
-      <div className="dg-card px-3.5 py-2">
-        <button
-          onClick={() => setVisOpen((o) => !o)}
-          className="w-full flex items-center justify-between text-[11px] cursor-pointer"
-          style={{ color: 'var(--text-2)' }}
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <Eye size={12} />
-            <strong>Admin Visibility:</strong> Metadata only (IPs, ports, flags, DNS names, TLS JA3/JA4/JA3S, timing/sizes) · <strong>0</strong> decrypted payloads
-          </span>
-          {visOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        </button>
-        {visOpen && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 mt-2 pt-2 text-[11px]" style={{ borderTop: '1px solid var(--border)' }}>
-            <div>
-              <div className="mono text-[10px] uppercase mb-1" style={{ color: 'var(--ok)' }}>Collected (Readable by Admin)</div>
-              <div style={{ color: 'var(--text-2)' }}>
-                Timestamps, IPv4/IPv6 addresses &amp; ports, protocols, TCP flags, packet counts, directional bytes, Δt ms, DNS query names &amp; record types (A/AAAA/TXT/HTTPS), TLS SNI &amp; JA3/JA4/JA3S fingerprints, alert evidence, SHA-256 chain links.
-              </div>
-            </div>
-            <div>
-              <div className="mono text-[10px] uppercase mb-1" style={{ color: 'var(--high)' }}>Discarded at Ingest (Never Stored)</div>
-              <div style={{ color: 'var(--text-2)' }}>
-                Decrypted HTTPS/TLS content, HTTP URLs/headers/bodies, passwords, cookies, file transfers, raw packet bytes, hex/ASCII payload dumps, active probing/return-path packets.
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="dg-card p-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+    <div className="space-y-4">
+      <div className="dg-panel p-4" style={{ border: '1px solid var(--border)' }}>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div className="flex flex-wrap items-center gap-1.5">
             {([
               ['actionable', `Actionable (${counts.actionable})`],
-              ['muted', `Muted / Allowlisted (${counts.muted})`],
+              ['baseline_learning', `Baseline (${counts.baseline_learning ?? 0})`],
+              ['muted', `Muted (${counts.muted})`],
               ['escalated', `Escalated (${counts.escalated})`],
               ['all', `All (${counts.all})`],
             ] as [IncTab, string][]).map(([id, label]) => (
@@ -179,13 +132,20 @@ export function AlertsTab({
 
           <div className="flex flex-wrap items-center gap-1.5">
             <button
+              onClick={() => setVisOpen((o) => !o)}
+              className={visOpen ? 'dg-btn-primary px-2.5 py-1 text-[11px] inline-flex items-center gap-1.5 cursor-pointer' : 'dg-btn px-2.5 py-1 text-[11px] inline-flex items-center gap-1.5 cursor-pointer'}
+              title="See what metadata fields are kept vs discarded at ingest"
+            >
+              <Eye size={12} /> Visibility
+            </button>
+            <button
               onClick={() => setAllowlistOpen((o) => !o)}
               className={allowlistOpen ? 'dg-btn-primary px-2.5 py-1 text-[11px] flex items-center gap-1.5 cursor-pointer' : 'dg-btn px-2.5 py-1 text-[11px] flex items-center gap-1.5 cursor-pointer'}
             >
-              <Shield size={12} /> Manage Allowlist ({allowlistRules.length})
+              <Shield size={12} /> Allowlist ({allowlistRules.length})
             </button>
             <a href={exportUrl} className="dg-btn px-2.5 py-1 text-[11px] flex items-center gap-1.5 no-underline">
-              <Download size={12} /> Filtered JSONL
+              <Download size={12} /> JSONL
             </a>
             <a href="/api/mitigation/pack/nftables" className="dg-btn px-2.5 py-1 text-[11px] flex items-center gap-1.5 no-underline">
               <Download size={12} /> Rule Pack
@@ -193,37 +153,64 @@ export function AlertsTab({
           </div>
         </div>
 
-        {(search || severityFilter || multiSensorOnly || timeWindow !== 'all') && (
-          <div className="mb-2.5 flex flex-wrap items-center gap-1.5 text-[10.5px] mono" aria-label="Active alert filters">
-            <span style={{ color: 'var(--text-3)' }}>Active filters:</span>
+        {visOpen && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3 p-3 rounded-lg text-[11px]" style={{ background: 'var(--surface-2)' }}>
+            <div>
+              <div className="mono text-[10px] uppercase mb-1" style={{ color: 'var(--ok)' }}>Collected (Metadata Only)</div>
+              <div style={{ color: 'var(--text-2)' }}>
+                Timestamps, IPv4/IPv6 &amp; ports, protocols, TCP flags, packet counts, directional bytes, Δt ms, DNS query names &amp; record types, TLS SNI &amp; JA3/JA4/JA3S, evidence, SHA-256 chain links.
+              </div>
+            </div>
+            <div>
+              <div className="mono text-[10px] uppercase mb-1" style={{ color: 'var(--high)' }}>Discarded at Ingest (Never Stored)</div>
+              <div style={{ color: 'var(--text-2)' }}>
+                Decrypted HTTPS/TLS content, HTTP headers/bodies, passwords, cookies, file payloads, raw packet bytes, hex/ASCII dumps, active probes.
+              </div>
+            </div>
+          </div>
+        )}
+
+        {(search || severityFilter || threatClassFilter || multiSensorOnly || timeWindow !== 'all') && (
+          <div className="mb-3 flex flex-wrap items-center gap-1.5 text-[10.5px] mono" aria-label="Active alert filters">
+            <span style={{ color: 'var(--text-3)' }}>Filters:</span>
+            {threatClassFilter && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded" style={{ background: 'var(--surface-2)', color: 'var(--text)' }}>
+                class: <strong>{threatClassFilter}</strong>
+                <button
+                  onClick={onClearThreatClass}
+                  aria-label="Clear threat class filter"
+                  className="ml-1 inline-flex items-center gap-0.5 px-1 rounded cursor-pointer"
+                  style={{ background: 'var(--surface)' }}
+                >
+                  <X size={9} /> Clear
+                </button>
+              </span>
+            )}
             {search && (
-              <span
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded"
-                style={{ background: 'var(--surface-2)', border: '1px solid var(--border-strong)', color: 'var(--text)' }}
-              >
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded" style={{ background: 'var(--surface-2)', color: 'var(--text)' }}>
                 search: <strong>{search}</strong>
                 <button
                   onClick={onClearSearch}
                   aria-label="Clear search filter"
                   className="ml-1 inline-flex items-center gap-0.5 px-1 rounded cursor-pointer"
-                  style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                  style={{ background: 'var(--surface)' }}
                 >
                   <X size={9} /> Clear
                 </button>
               </span>
             )}
             {severityFilter && (
-              <span className="px-2 py-0.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
+              <span className="px-2 py-0.5 rounded" style={{ background: 'var(--surface-2)', color: 'var(--text-2)' }}>
                 severity: {severityFilter}
               </span>
             )}
             {multiSensorOnly && (
-              <span className="px-2 py-0.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
+              <span className="px-2 py-0.5 rounded" style={{ background: 'var(--surface-2)', color: 'var(--text-2)' }}>
                 multi-sensor only
               </span>
             )}
             {timeWindow !== 'all' && (
-              <span className="px-2 py-0.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
+              <span className="px-2 py-0.5 rounded" style={{ background: 'var(--surface-2)', color: 'var(--text-2)' }}>
                 window: {timeWindow}
               </span>
             )}
@@ -232,25 +219,40 @@ export function AlertsTab({
 
         {/* Audited Allowlist Drawer */}
         {allowlistOpen && (
-          <div className="mb-3 p-3 rounded space-y-2" style={{ background: 'var(--surface-2)', border: '1px solid var(--border-strong)' }}>
-            <div className="flex items-center justify-between">
+          <div className="mb-3 p-3 rounded-lg space-y-2" style={{ background: 'var(--surface-2)' }}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-[12px] font-semibold">Audited Local Allowlist (var/state/allowlist.json)</div>
-              <span className="mono text-[10px]" style={{ color: 'var(--text-3)' }}>Tags alerts suppressed_by_policy · reversible</span>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={async () => {
+                    const anyPreset = allowlistRules.some((r) => (r as unknown as { preset?: string }).preset === 'public_wifi')
+                    await api.togglePublicWifiPreset(!anyPreset)
+                    onCopy(!anyPreset ? 'Enabled Public Wi-Fi preset' : 'Removed Public Wi-Fi preset')
+                    void reload()
+                  }}
+                  className="dg-btn px-2 py-0.5 text-[10.5px] cursor-pointer"
+                >
+                  {allowlistRules.some((r) => (r as unknown as { preset?: string }).preset === 'public_wifi')
+                    ? 'Disable Public Wi-Fi Preset'
+                    : 'Enable Public Wi-Fi Preset'}
+                </button>
+                <span className="mono text-[10px]" style={{ color: 'var(--text-3)' }}>reversible · suppressed_by_policy</span>
+              </div>
             </div>
             {allowlistRules.length > 0 ? (
               <div className="space-y-1 max-h-40 overflow-auto">
                 {allowlistRules.map((r) => (
-                  <div key={r.id} className="flex items-center justify-between gap-2 px-2 py-1 rounded text-[11px] mono" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
+                  <div key={r.id} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-[11px] mono" style={{ background: 'var(--surface)' }}>
                     <div className="truncate">
                       <strong>{r.kind}={r.value}</strong>
-                      {r.threat_class && <span style={{ color: 'var(--text-3)' }}> · class={r.threat_class}</span>}
+                      {r.threat_class && <span style={{ color: 'var(--text-3)' }}> · {r.threat_class}</span>}
                       {r.note && <span style={{ color: 'var(--text-3)' }}> · {r.note}</span>}
                     </div>
                     <button
                       onClick={async () => {
                         await api.deleteAllowlist(r.id)
                         onCopy(`Removed allowlist rule ${r.id}`)
-                        reload()
+                        void reload()
                       }}
                       className="dg-btn px-2 py-0.5 text-[10.5px] inline-flex items-center gap-1 cursor-pointer shrink-0"
                     >
@@ -261,26 +263,26 @@ export function AlertsTab({
               </div>
             ) : (
               <div className="text-[11px]" style={{ color: 'var(--text-3)' }}>
-                No allowlist rules saved yet. Click "Mute pattern" on any incident to add a reversible rule.
+                No allowlist rules saved yet. Click "Mute pattern" on any incident to add one.
               </div>
             )}
           </div>
         )}
 
-        <div className="overflow-x-auto max-h-[270px] overflow-y-auto">
-          <table className="w-full text-[11.5px] border-collapse">
-            <thead>
+        <div className="overflow-x-auto max-h-[380px] overflow-y-auto">
+          <table className="w-full text-[12px] border-collapse">
+            <thead className="sticky top-0 z-10" style={{ background: 'var(--surface)' }}>
               <tr className="text-left text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-3)', borderBottom: '1px solid var(--border)' }}>
-                <th className="py-1.5 pr-3">Last Seen</th>
-                <th className="py-1.5 pr-3">Incident Class</th>
-                <th className="py-1.5 pr-3">Count</th>
-                <th className="py-1.5 pr-3">Duration</th>
-                <th className="py-1.5 pr-3">Severity</th>
-                <th className="py-1.5 pr-3">Conf</th>
-                <th className="py-1.5 pr-3">Sensors</th>
-                <th className="py-1.5 pr-3">Src → Dst</th>
-                <th className="py-1.5 pr-3">Detector</th>
-                <th className="py-1.5">State</th>
+                <th className="py-2 pr-3 font-medium">Last Seen</th>
+                <th className="py-2 pr-3 font-medium">Class</th>
+                <th className="py-2 pr-3 font-medium">Count</th>
+                <th className="py-2 pr-3 font-medium">Dur</th>
+                <th className="py-2 pr-3 font-medium">Severity</th>
+                <th className="py-2 pr-3 font-medium">Conf</th>
+                <th className="py-2 pr-3 font-medium" title={SENSOR_TIP}>Sensors</th>
+                <th className="py-2 pr-3 font-medium">Src → Dst</th>
+                <th className="py-2 pr-3 font-medium">Detector</th>
+                <th className="py-2 font-medium">State</th>
               </tr>
             </thead>
             <tbody>
@@ -290,55 +292,62 @@ export function AlertsTab({
                 return (
                   <tr
                     key={key}
-                    onClick={() => setSelected(a)}
-                    className="cursor-pointer"
+                    onClick={() => setSelected(isSel ? null : a)}
+                    className="cursor-pointer transition-colors"
                     style={{
                       borderBottom: '1px solid var(--border)',
                       background: isSel ? 'var(--surface-2)' : 'transparent',
                       opacity: a.triage_state === 'muted' ? 0.6 : 1,
                     }}
                   >
-                    <td className="py-1.5 pr-3 mono whitespace-nowrap" style={{ color: 'var(--text-2)' }}>{shortTime(a.last_seen || a.timestamp)}</td>
-                    <td className="py-1.5 pr-3 mono whitespace-nowrap" title={a.threat_class}>{a.short_class}</td>
-                    <td className="py-1.5 pr-3 mono whitespace-nowrap">×{a.repeat_count || a.alert_count || 1}</td>
-                    <td className="py-1.5 pr-3 mono whitespace-nowrap" style={{ color: 'var(--text-3)' }}>{fmtDuration(a.duration_s)}</td>
-                    <td className="py-1.5 pr-3 whitespace-nowrap">
-                      <span className="inline-flex items-center gap-1 mono text-[10px] uppercase">
+                    <td className="py-2 pr-3 mono whitespace-nowrap" style={{ color: 'var(--text-3)' }}>{shortTime(a.last_seen || a.timestamp)}</td>
+                    <td className="py-2 pr-3 mono whitespace-nowrap" title={a.threat_class}>{a.short_class}</td>
+                    <td className="py-2 pr-3 mono whitespace-nowrap">×{a.repeat_count || a.alert_count || 1}</td>
+                    <td className="py-2 pr-3 mono whitespace-nowrap" style={{ color: 'var(--text-3)' }}>{fmtDuration(a.duration_s)}</td>
+                    <td className="py-2 pr-3 whitespace-nowrap">
+                      <span className="inline-flex items-center gap-1.5 mono text-[10.5px] uppercase">
                         <span className="w-1.5 h-1.5 rounded-full" style={{ background: severityColor(a.highest_severity || a.severity) }} />
                         {a.highest_severity || a.severity}
                       </span>
                     </td>
-                    <td className="py-1.5 pr-3 mono whitespace-nowrap">{Number(a.confidence).toFixed(2)}</td>
-                    <td className="py-1.5 pr-3 mono whitespace-nowrap">{a.sensor_badge}</td>
-                    <td className="py-1.5 pr-3 mono truncate max-w-[240px]" title={`${a.src_ip} → ${a.dst_ip}`}>{a.src_ip} → {a.dst_ip}</td>
-                    <td className="py-1.5 pr-3 mono whitespace-nowrap" style={{ color: 'var(--text-2)' }}>{a.detector_id}</td>
-                    <td className="py-1.5 mono whitespace-nowrap text-[10.5px]" style={{ color: 'var(--text-2)' }}>{a.triage_state || a.triage_status}</td>
+                    <td className="py-2 pr-3 mono whitespace-nowrap">{Number(a.confidence).toFixed(2)}</td>
+                    <td className="py-2 pr-3 mono whitespace-nowrap" title={SENSOR_TIP}>{a.sensor_badge}</td>
+                    <td className="py-2 pr-3 mono truncate max-w-[240px]" title={`${a.src_ip} → ${a.dst_ip}`}>{a.src_ip} → {a.dst_ip}</td>
+                    <td className="py-2 pr-3 mono whitespace-nowrap" style={{ color: 'var(--text-2)' }}>{a.detector_id}</td>
+                    <td className="py-2 mono whitespace-nowrap text-[11px]" style={{ color: 'var(--text-3)' }}>{a.triage_state || a.triage_status}</td>
                   </tr>
                 )
               })}
               {incidents.length === 0 && (
-                <tr><td colSpan={10} className="py-8 text-center text-[12px]" style={{ color: 'var(--text-3)' }}>
-                  No incidents in this tab match current filters.
-                  {search && (
-                    <button onClick={onClearSearch} className="dg-btn ml-2 px-2 py-0.5 text-[11px] cursor-pointer">
-                      Clear search "{search}"
-                    </button>
-                  )}
-                </td></tr>
+                <tr>
+                  <td colSpan={10} className="py-12 text-center text-[12px]" style={{ color: 'var(--text-3)' }}>
+                    No incidents in this view match current filters.
+                    {threatClassFilter && (
+                      <button onClick={onClearThreatClass} className="dg-btn ml-2 px-2 py-0.5 text-[11px] cursor-pointer">
+                        Clear class
+                      </button>
+                    )}
+                    {search && (
+                      <button onClick={onClearSearch} className="dg-btn ml-2 px-2 py-0.5 text-[11px] cursor-pointer">
+                        Clear search
+                      </button>
+                    )}
+                  </td>
+                </tr>
               )}
             </tbody>
           </table>
         </div>
       </div>
 
+      {/* Evidence, JSON & Mitigation Detail Expands ONLY on row click */}
       {selected && (
-        <div className="grid grid-cols-1 lg:grid-cols-[1.25fr_1fr] gap-2.5">
-          {/* Structured Alert Schema Viewer */}
-          <div className="dg-card p-3.5 space-y-2.5">
+        <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-4">
+          <div className="dg-panel p-4 space-y-3" style={{ border: '1px solid var(--border)' }}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <div className="text-[13px] font-semibold">Structured Alert View</div>
-                <div className="inline-flex rounded p-0.5" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+                <span className="text-[13px] font-semibold">Incident Evidence</span>
+                <div className="inline-flex rounded p-0.5" style={{ background: 'var(--surface-2)' }}>
                   <button
                     onClick={() => setViewMode('fields')}
                     className="px-2 py-0.5 rounded text-[10.5px] mono inline-flex items-center gap-1 cursor-pointer"
@@ -347,7 +356,7 @@ export function AlertsTab({
                       color: viewMode === 'fields' ? 'var(--accent-fg)' : 'var(--text-2)',
                     }}
                   >
-                    <ListTree size={10} /> Structured Fields
+                    <ListTree size={10} /> Fields
                   </button>
                   <button
                     onClick={() => setViewMode('json')}
@@ -357,7 +366,7 @@ export function AlertsTab({
                       color: viewMode === 'json' ? 'var(--accent-fg)' : 'var(--text-2)',
                     }}
                   >
-                    <Code2 size={10} /> Full Alert JSON
+                    <Code2 size={10} /> JSON
                   </button>
                 </div>
               </div>
@@ -371,31 +380,30 @@ export function AlertsTab({
                       onCopy('Copy unavailable')
                     }
                   }}
-                  className="dg-btn px-2 py-0.5 text-[10.5px] mono inline-flex items-center gap-1 cursor-pointer"
+                  className="dg-btn px-2 py-1 text-[10.5px] mono inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Copy size={10} /> Copy
                 </button>
-                <button
-                  onClick={downloadAlertJson}
-                  className="dg-btn px-2 py-0.5 text-[10.5px] mono inline-flex items-center gap-1 cursor-pointer"
-                >
+                <button onClick={downloadAlertJson} className="dg-btn px-2 py-1 text-[10.5px] mono inline-flex items-center gap-1 cursor-pointer">
                   <Download size={10} /> .json
                 </button>
-                <button
-                  onClick={() => onFollowFlow(selected.flow_key || selected.flow_id)}
-                  className="dg-btn px-2 py-0.5 text-[10.5px] mono inline-flex items-center gap-1 cursor-pointer"
-                >
+                <button onClick={() => onFollowFlow(selected.flow_key || selected.flow_id)} className="dg-btn px-2 py-1 text-[10.5px] mono inline-flex items-center gap-1 cursor-pointer">
                   <GitCommitHorizontal size={11} /> Follow Flow
+                </button>
+                <button onClick={() => setSelected(null)} className="dg-btn p-1 cursor-pointer" aria-label="Close detail">
+                  <X size={12} />
                 </button>
               </div>
             </div>
 
-            <div className="text-[11.5px] px-2.5 py-1.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
-              {plainEnglishSummary(selected)}
-            </div>
+            {selected.why_summary && (
+              <div className="text-[12px] px-3 py-2 rounded-lg" style={{ background: 'var(--surface-2)', color: 'var(--text)' }}>
+                {selected.why_summary}
+              </div>
+            )}
 
             {viewMode === 'fields' ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[260px] overflow-auto pr-0.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[260px] overflow-auto pr-0.5">
                 <SchemaGroup
                   title="Identity & Routing"
                   rows={[
@@ -413,17 +421,15 @@ export function AlertsTab({
                     ['mitre_attack', selected.mitre_attack],
                     ['severity', selected.highest_severity || selected.severity],
                     ['confidence', `${Number(selected.confidence).toFixed(3)} (${selected.confidence_semantics || 'heuristic'})`],
-                    ['detector / model', `${selected.detector_id} · ${selected.model_version || 'n/a'}`],
-                    ['explanation', selected.explanation || '—'],
+                    ['detector', `${selected.detector_id} · ${selected.model_version || 'n/a'}`],
                     ['missing_fields', (selected.missing_fields || []).length ? (selected.missing_fields || []).join(', ') : 'none'],
                   ]}
                 />
                 <SchemaGroup
-                  title="Deduplication & Integrity"
+                  title="Deduplication & State"
                   rows={[
                     ['window', `${shortTime(selected.first_seen)} → ${shortTime(selected.last_seen)} (${fmtDuration(selected.duration_s)})`],
                     ['repeat_count', `×${selected.repeat_count || 1} (${selected.alert_count || 1} alerts)`],
-                    ['dedup_key', String(selected.deduplication_key || '—')],
                     ['policy_status', String(selected.policy_reason || selected.policy_status || 'active')],
                     ['triage_state', String(selected.triage_state || selected.triage_status || 'open')],
                   ]}
@@ -438,19 +444,19 @@ export function AlertsTab({
               </div>
             ) : (
               <pre
-                className="mono text-[10.5px] p-2.5 rounded overflow-auto max-h-[260px]"
-                style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
+                className="mono text-[10.5px] p-3 rounded-lg overflow-auto max-h-[260px]"
+                style={{ background: 'var(--surface-2)' }}
               >
                 {fullJsonStr}
               </pre>
             )}
 
-            <div className="flex flex-wrap gap-1.5 pt-1" style={{ borderTop: '1px solid var(--border)' }}>
+            <div className="flex flex-wrap gap-1.5 pt-2" style={{ borderTop: '1px solid var(--border)' }}>
               <input
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="Local triage note (var/state/feedback.jsonl)…"
-                className="dg-btn flex-1 min-w-[160px] px-2 py-1 text-[11px] outline-none"
+                placeholder="Optional triage note (var/state/feedback.jsonl)…"
+                className="dg-btn flex-1 min-w-[160px] px-2.5 py-1 text-[11px] outline-none"
               />
               {(['acknowledged', 'false_positive', 'escalated', 'open'] as const).map((lbl) => (
                 <button
@@ -458,11 +464,11 @@ export function AlertsTab({
                   onClick={async () => {
                     await onTriage(selected.incident_id || selected.id, lbl, note)
                     setNote('')
-                    reload()
+                    void reload()
                   }}
-                  className="dg-btn px-2 py-1 text-[11px] cursor-pointer"
+                  className="dg-btn px-2.5 py-1 text-[11px] cursor-pointer"
                 >
-                  {lbl === 'acknowledged' ? 'Ack' : lbl === 'false_positive' ? 'FP' : lbl === 'open' ? 'Reopen' : 'Escalate'}
+                  {lbl === 'acknowledged' ? 'Ack' : lbl === 'false_positive' ? 'False Pos' : lbl === 'open' ? 'Reopen' : 'Escalate'}
                 </button>
               ))}
               <button
@@ -474,21 +480,19 @@ export function AlertsTab({
                   } else if (selected.src_ip) {
                     await onMutePattern('cidr', selected.src_ip, selected.threat_class)
                   }
-                  reload()
+                  void reload()
                 }}
-                className="dg-btn px-2 py-1 text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                className="dg-btn px-2.5 py-1 text-[11px] inline-flex items-center gap-1 cursor-pointer"
               >
-                <EyeOff size={11} /> Mute pattern
+                <EyeOff size={11} /> Mute
               </button>
             </div>
           </div>
 
-          <div className="dg-card p-3.5 space-y-2.5">
+          <div className="dg-panel p-4 space-y-3" style={{ border: '1px solid var(--border)' }}>
             <div className="flex items-center justify-between">
-              <div className="text-[13px] font-semibold">Mitigation Rules (Advisory Only)</div>
-              <span className="mono text-[10px] px-1.5 py-0.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-3)' }}>
-                executed: false
-              </span>
+              <div className="text-[13px] font-semibold">Mitigation Rules (Advisory)</div>
+              <span className="mono text-[10px]" style={{ color: 'var(--text-3)' }}>executed: false</span>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {(['nftables', 'iptables', 'suricata', 'winfw'] as const).map((fmt) => (
@@ -501,7 +505,7 @@ export function AlertsTab({
                 </button>
               ))}
             </div>
-            <pre className="mono text-[10.5px] p-2.5 rounded overflow-auto max-h-44" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+            <pre className="mono text-[10.5px] p-3 rounded-lg overflow-auto max-h-48" style={{ background: 'var(--surface-2)' }}>
               {ruleText || '# No advisory rule for this alert'}
             </pre>
             <div className="flex flex-wrap items-center gap-2">
@@ -519,19 +523,8 @@ export function AlertsTab({
                 <Copy size={12} /> Copy snippet
               </button>
               <a href={`/api/mitigation/pack/${ruleFmt}`} className="dg-btn px-2.5 py-1.5 text-[11px] inline-flex items-center gap-1.5 no-underline">
-                <Download size={12} /> Download full {ruleFmt} pack
+                <Download size={12} /> Download pack
               </a>
-            </div>
-            <div className="pt-2 flex flex-wrap gap-1.5" style={{ borderTop: '1px solid var(--border)' }}>
-              {['schema_version: 1.0', 'metadata_only: true', 'payload_decrypted: false', 'advisory_only: true'].map((pill) => (
-                <span
-                  key={pill}
-                  className="mono text-[9.5px] px-1.5 py-0.5 rounded"
-                  style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-3)' }}
-                >
-                  {pill}
-                </span>
-              ))}
             </div>
           </div>
         </div>
@@ -542,13 +535,13 @@ export function AlertsTab({
 
 function SchemaGroup({ title, rows }: { title: string; rows: [string, string][] }) {
   return (
-    <div className="rounded overflow-hidden" style={{ border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
-      <div className="px-2 py-1 text-[9.5px] uppercase tracking-wider font-medium" style={{ color: 'var(--text-3)', borderBottom: '1px solid var(--border)' }}>
+    <div className="rounded-lg overflow-hidden" style={{ background: 'var(--surface-2)' }}>
+      <div className="px-2.5 py-1 text-[9.5px] uppercase tracking-wider font-medium" style={{ color: 'var(--text-3)', borderBottom: '1px solid var(--border)' }}>
         {title}
       </div>
       {rows.map(([k, v]) => (
-        <div key={k} className="flex items-center justify-between gap-2 px-2 py-0.5 text-[10.5px]" style={{ borderBottom: '1px solid var(--border)' }}>
-          <span className="mono shrink-0" style={{ color: 'var(--text-3)' }}>{k}</span>
+        <div key={k} className="flex items-center justify-between gap-2 px-2.5 py-1 text-[10.5px]" style={{ borderBottom: '1px solid var(--border)' }}>
+          <span className="mono shrink-0" style={{ color: 'var(--text-3)' }} title={k === 'pair_interarrival_cv' ? 'Coefficient of Variation: std_dev / mean gap. Low CV (<0.2) indicates regular beaconing.' : undefined}>{k}</span>
           <span className="mono truncate max-w-[60%]" title={v}>{v}</span>
         </div>
       ))}

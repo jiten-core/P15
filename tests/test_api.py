@@ -130,7 +130,7 @@ def test_grouped_incidents_and_allowlist_mute_unmute_reversal(tmp_path: Path) ->
     body = r_inc.json()
     assert body["metadata_only"] is True
     assert body["payload_decrypted"] is False
-    assert set(body["tab_counts"].keys()) == {"actionable", "muted", "escalated", "all"}
+    assert set(body["tab_counts"].keys()) == {"actionable", "baseline_learning", "muted", "escalated", "all"}
     if not body["incidents"]:
         return
 
@@ -170,6 +170,9 @@ def test_grouped_incidents_and_allowlist_mute_unmute_reversal(tmp_path: Path) ->
 
 def test_traffic_flows_packets_validation_and_follow_flow(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
+    # Explicitly load wire_demo for deterministic DNS/TLS/QUIC analytics assertions
+    # (default startup now honestly prefers real live_spool when present).
+    client.post("/api/source/select", json={"source_id": "wire_demo"})
     # Invalid filter returns filter_valid=False with helpful error
     bad = client.get("/api/traffic", params={"filter": "unknown_field == 123"}).json()
     assert bad["filter_valid"] is False
@@ -231,3 +234,56 @@ def test_storage_layout_lists_local_folders_and_zero_payloads(tmp_path: Path) ->
     assert body["payload_bytes_stored"] == 0
     labels = {i["label"] for i in body["items"]}
     assert {"Triage Feedback", "Allowlist Rules", "Live Alert Log (SHA-256)", "Uploaded Captures", "Saved Exports"} <= labels
+
+
+def test_overview_includes_protocol_mix_alerts_by_class_and_balanced_live(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    ov = client.get("/api/overview").json()
+    assert isinstance(ov["protocol_mix"], list)
+    assert isinstance(ov["alerts_by_class"], list)
+    assert len(ov["alerts_by_class"]) == 6
+    if ov["source"]["id"] == "live_spool":
+        assert ov["sensitivity_profile"] == "balanced_live"
+        if ov["source"]["filename"] == "live_wifi.pcapng":
+            assert ov["kpis"]["active_alerts"] == 0
+        elif ov["source"]["filename"] == "loopback_lab.pcapng":
+            assert ov["kpis"]["active_alerts"] >= 1
+    live_wifi = Path("var/spool/live_wifi.pcapng")
+    if live_wifi.is_file():
+        r = client.post("/api/source/upload", files={"file": ("live_wifi.pcapng", live_wifi.read_bytes(), "application/octet-stream")})
+        assert r.status_code == 200
+        wifi_ov = r.json()["overview"]
+        assert wifi_ov["sensitivity_profile"] == "balanced_live"
+        assert wifi_ov["kpis"]["active_alerts"] == 0
+
+
+def test_profile_switcher_and_public_wifi_preset_and_ranking(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    # Switch source to wire_demo and check profile switching
+    assert client.post("/api/source/select", json={"source_id": "wire_demo"}).status_code == 200
+    r_pub = client.post("/api/profile/select", json={"profile": "public_high_noise"})
+    assert r_pub.status_code == 200
+    assert r_pub.json()["detection_profile"] == "public_high_noise"
+    r_std = client.post("/api/profile/select", json={"profile": "standard"})
+    assert r_std.status_code == 200
+    assert r_std.json()["detection_profile"] == "standard"
+
+    # Toggle Public Wi-Fi preset on/off cleanly without removing user rules
+    assert client.post("/api/allowlist/mute", json={"kind": "domain", "value": "internal.example"}).status_code == 200
+    r_on = client.post("/api/allowlist/preset/public-wifi", json={"enabled": True})
+    assert r_on.status_code == 200
+    assert r_on.json()["public_wifi_preset_enabled"] is True
+    assert r_on.json()["network_action_taken"] is False
+    assert r_on.json()["count"] >= 10
+    r_off = client.post("/api/allowlist/preset/public-wifi", json={"enabled": False})
+    assert r_off.status_code == 200
+    assert r_off.json()["public_wifi_preset_enabled"] is False
+    assert r_off.json()["count"] == 1
+
+    # Incidents expose baseline_learning tab count & risk_score ranking fields
+    inc = client.get("/api/incidents?tab=all").json()
+    assert "baseline_learning" in inc["tab_counts"]
+    if inc["incidents"]:
+        first = inc["incidents"][0]
+        assert "risk_score" in first and "why_it_fired" in first and "suggested_next_step" in first
+        assert "triggered_rule" in first

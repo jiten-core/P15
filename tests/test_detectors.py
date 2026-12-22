@@ -313,3 +313,220 @@ def test_ddos_detects_udp_reflection_and_ignores_low_rate_ntp():
     assert ddos
     assert ddos[0]["evidence_features"]["udp_reflection"] is True
     assert ddos[0]["evidence_features"]["reflector_src_port"] == 123
+
+
+def test_balanced_live_and_public_wifi_suppress_benign_counterexamples():
+    from diodeguard.pipeline import PipelineConfig
+
+    for profile in ("balanced_live", "public_high_noise"):
+        # 1. Single-phone QUIC UDP/443 video burst (150 pkt/s) -> 0 DDoS alerts
+        p = StreamPipeline(config=PipelineConfig(detection_profile=profile, suppression_seconds=0.0))
+        alerts = []
+        for i in range(40):
+            alerts.extend(p.process({
+                "timestamp": f"2026-12-22T12:00:00.{i * 6:03d}Z",
+                "flow_id": f"quic-{i}",
+                "src_ip": "10.0.0.5", "dst_ip": "142.250.1.10",
+                "src_port": 54321, "dst_port": 443, "protocol": "UDP",
+                "bytes_out": 1200, "bytes_in": 1200, "packets": 1,
+            }))
+        assert [a for a in alerts if a["threat_class"] == "ddos"] == []
+
+        # 2. 20 normal DNS responses/sec with bytes_in=None, 400 B -> 0 DDoS alerts
+        p = StreamPipeline(config=PipelineConfig(detection_profile=profile, suppression_seconds=0.0))
+        alerts = []
+        for i in range(20):
+            alerts.extend(p.process({
+                "timestamp": f"2026-12-22T12:01:00.{i * 40:03d}Z",
+                "flow_id": f"dns-r-{i}",
+                "src_ip": "8.8.8.8", "dst_ip": "10.0.0.5",
+                "src_port": 53, "dst_port": 51000 + i, "protocol": "UDP",
+                "bytes_out": 400, "packets": 1,
+            }))
+        assert [a for a in alerts if a["threat_class"] == "ddos"] == []
+
+        # 3. 4 periodic HTTP/2 keepalives (every 1s) -> 0 C2 alerts
+        p = StreamPipeline(config=PipelineConfig(detection_profile=profile, suppression_seconds=0.0))
+        alerts = []
+        for i in range(4):
+            alerts.extend(p.process({
+                "timestamp": _ts(i), "flow_id": f"ka-{i}",
+                "src_ip": "10.0.0.5", "dst_ip": "93.184.216.34",
+                "src_port": 51000, "dst_port": 443, "protocol": "TCP",
+                "bytes_out": 120, "bytes_in": 80, "packets": 2,
+            }))
+        assert [a for a in alerts if a["threat_class"] == "c2_beaconing"] == []
+
+        # 4. Long benign CDN subdomain (rr3---sn-gwpa.googlevideo.com) -> 0 DNS alerts
+        p = StreamPipeline(config=PipelineConfig(detection_profile=profile, suppression_seconds=0.0))
+        alerts = p.process({
+            "timestamp": _ts(0), "flow_id": "cdn-dns",
+            "src_ip": "10.0.0.5", "dst_ip": "8.8.8.8",
+            "event_type": "dns", "record_type": "A",
+            "query_name": "rr3---sn-gwpa-qxae.googlevideo.com",
+        })
+        assert [a for a in alerts if a["threat_class"] == "dga_dns_tunnelling"] == []
+
+        # 5. First-ever HTTPS ClientHello + ServerHello to a new site -> 0 TLS alerts
+        p = StreamPipeline(config=PipelineConfig(detection_profile=profile, suppression_seconds=0.0))
+        alerts = p.process({
+            "timestamp": _ts(0), "flow_id": "new-https-ch",
+            "src_ip": "10.0.0.5", "dst_ip": "104.18.1.2",
+            "src_port": 51000, "dst_port": 443, "protocol": "TCP",
+            "tls_fingerprint": "0123456789abcdef0123456789abcdef",
+            "tls_ja4": "t13d1516h2_8daaf6152771_b186095e22b6",
+            "tls_version": "TLS1.3", "bytes_out": 517, "bytes_in": 0, "packets": 1,
+        })
+        assert [a for a in alerts if a["threat_class"] == "encrypted_session_anomaly"] == []
+
+        # 6. Single 500 KB photo upload (ratio 10:1) -> 0 Exfil alerts
+        p = StreamPipeline(config=PipelineConfig(detection_profile=profile, suppression_seconds=0.0))
+        alerts = p.process({
+            "timestamp": _ts(0), "flow_id": "photo-up",
+            "src_ip": "10.0.0.5", "dst_ip": "142.250.1.10",
+            "src_port": 51000, "dst_port": 443, "protocol": "TCP",
+            "bytes_out": 500_000, "bytes_in": 50_000, "packets": 400,
+        })
+        assert [a for a in alerts if a["threat_class"] == "data_exfiltration"] == []
+
+        # 7. Server ACKs to 30 ephemeral client ports -> 0 Recon alerts
+        p = StreamPipeline(config=PipelineConfig(detection_profile=profile, suppression_seconds=0.0))
+        alerts = []
+        for i in range(30):
+            alerts.extend(p.process({
+                "timestamp": _ts(i), "flow_id": f"srv-ack-{i}",
+                "src_ip": "142.250.1.10", "dst_ip": "10.0.0.5",
+                "src_port": 443, "dst_port": 50000 + i, "protocol": "TCP",
+                "bytes_out": 60, "packets": 1, "tcp_flags": "ACK", "syn": False,
+            }))
+        assert [a for a in alerts if a["threat_class"] == "reconnaissance"] == []
+
+        # 7b. DNS server UDP/53 replies to 30 ephemeral client ports -> 0 Recon alerts
+        p = StreamPipeline(config=PipelineConfig(detection_profile=profile, suppression_seconds=0.0))
+        alerts = []
+        for i in range(30):
+            alerts.extend(p.process({
+                "timestamp": _ts(i), "flow_id": f"dns-srv-{i}",
+                "src_ip": "8.8.8.8", "dst_ip": "10.0.0.5",
+                "src_port": 53, "dst_port": 52000 + i, "protocol": "UDP",
+                "bytes_out": 140, "packets": 1,
+            }))
+        assert [a for a in alerts if a["threat_class"] == "reconnaissance"] == []
+
+        # 7c. mDNS *.local discovery queries & heartbeats (224.0.0.251:5353) -> 0 DNS / C2 alerts
+        p = StreamPipeline(config=PipelineConfig(detection_profile=profile, suppression_seconds=0.0))
+        alerts = []
+        for i in range(12):
+            alerts.extend(p.process({
+                "timestamp": _ts(i * 20), "flow_id": f"mdns-q-{i}",
+                "src_ip": "172.26.67.227", "dst_ip": "224.0.0.251",
+                "src_port": 5353, "dst_port": 5353, "protocol": "UDP",
+                "event_type": "dns", "record_type": "ANY",
+                "query_name": "DESKTOP-QR1KB9M._dosvc._tcp.local",
+                "bytes_out": 180, "packets": 1,
+            }))
+        assert alerts == []
+
+    # 8. Public Wi-Fi multicast/mDNS/SSDP bursts -> 0 DDoS alerts under public_high_noise
+    pub = StreamPipeline(config=PipelineConfig(detection_profile="public_high_noise", suppression_seconds=0.0))
+    alerts = []
+    for i in range(60):
+        alerts.extend(pub.process({
+            "timestamp": f"2026-12-22T12:05:00.{i * 15:03d}Z",
+            "flow_id": f"mdns-{i}",
+            "src_ip": f"10.20.30.{i + 1}", "dst_ip": "224.0.0.251",
+            "src_port": 5353, "dst_port": 5353, "protocol": "UDP",
+            "bytes_out": 300, "packets": 1,
+        }))
+        alerts.extend(pub.process({
+            "timestamp": f"2026-12-22T12:05:00.{i * 15:03d}Z",
+            "flow_id": f"ssdp-{i}",
+            "src_ip": f"10.20.30.{i + 1}", "dst_ip": "239.255.255.250",
+            "src_port": 1900, "dst_port": 1900, "protocol": "UDP",
+            "bytes_out": 300, "packets": 1,
+        }))
+    assert [a for a in alerts if a["threat_class"] == "ddos"] == []
+
+
+def test_positive_real_attacks_still_fire_in_balanced_live_and_public_profiles():
+    from diodeguard.pipeline import PipelineConfig
+
+    for profile, beacon_n, beacon_gap, scan_ports, exfil_bytes in (
+        ("balanced_live", 8, 10, 30, 10_000_000),
+        ("public_high_noise", 12, 15, 55, 30_000_000),
+    ):
+        # (a) Spoofed multi-source SYN flood
+        p = StreamPipeline(config=PipelineConfig(detection_profile=profile, suppression_seconds=0.0))
+        alerts = []
+        for i in range(80):
+            alerts.extend(p.process({
+                "timestamp": f"2026-12-22T13:00:00.{i * 10:03d}Z",
+                "flow_id": f"syn-{i}",
+                "src_ip": f"198.51.100.{i + 1}", "dst_ip": "203.0.113.100",
+                "src_port": 40000 + i, "dst_port": 80, "protocol": "TCP",
+                "bytes_out": 60, "packets": 1, "syn": True, "tcp_flags": "SYN",
+            }))
+        ddos = [a for a in alerts if a["threat_class"] == "ddos"]
+        assert ddos and ddos[0]["evidence_features"].get("triggered_rule")
+        assert ddos[0]["evidence_features"].get("why_it_fired")
+        assert ddos[0]["evidence_features"].get("suggested_next_step")
+
+        # (b) Sustained periodic beacon (8+ / 12+)
+        p = StreamPipeline(config=PipelineConfig(detection_profile=profile, suppression_seconds=0.0))
+        alerts = []
+        for i in range(beacon_n):
+            alerts.extend(p.process({
+                "timestamp": _ts(i * beacon_gap), "flow_id": f"b-{i}",
+                "src_ip": "10.0.0.5", "dst_ip": "198.51.100.77",
+                "src_port": 54000, "dst_port": 8443, "protocol": "TCP",
+                "bytes_out": 240, "bytes_in": 180, "packets": 4,
+            }))
+        assert any(a["threat_class"] == "c2_beaconing" for a in alerts)
+
+        # (c) Real DGA / TXT tunnel
+        p = StreamPipeline(config=PipelineConfig(detection_profile=profile, suppression_seconds=0.0))
+        alerts = p.process({
+            "timestamp": _ts(0), "flow_id": "dga-txt",
+            "src_ip": "10.0.0.5", "dst_ip": "8.8.8.8",
+            "event_type": "dns", "record_type": "TXT",
+            "query_name": "a8f3k9q2z7x1m5p4r6t0v2w8y9b3c4d6e7f1g5h2j8k0.evil-tunnel.xyz",
+        })
+        assert any(a["threat_class"] == "dga_dns_tunnelling" for a in alerts)
+
+        # (d) Correlated TLS novelty + behavioral anomaly (timing regularity + packet size variance)
+        p = StreamPipeline(config=PipelineConfig(detection_profile=profile, suppression_seconds=0.0))
+        base = {
+            "src_ip": "10.0.0.5", "dst_ip": "198.51.100.99",
+            "dst_port": 443, "protocol": "TCP", "bytes_out": 500, "bytes_in": 400, "packets": 4,
+        }
+        alerts = []
+        alerts.extend(p.process({**base, "timestamp": _ts(0), "flow_id": "t1"}))
+        alerts.extend(p.process({**base, "timestamp": _ts(30), "flow_id": "t2"}))
+        alerts.extend(p.process({
+            **base, "timestamp": _ts(60), "flow_id": "t3",
+            "tls_fingerprint": "deadbeefdeadbeefdeadbeefdeadbeef",
+            "packet_sizes": [1, 1, 5000],
+        }))
+        assert any(a["threat_class"] == "encrypted_session_anomaly" for a in alerts)
+
+        # (e) Large asymmetric exfiltration (10 MB / 30 MB)
+        p = StreamPipeline(config=PipelineConfig(detection_profile=profile, suppression_seconds=0.0))
+        alerts = p.process({
+            "timestamp": _ts(0), "flow_id": "exfil-big",
+            "src_ip": "10.0.0.5", "dst_ip": "203.0.113.200",
+            "src_port": 51000, "dst_port": 443, "protocol": "TCP",
+            "bytes_out": exfil_bytes, "bytes_in": 10_000, "packets": 5000,
+        })
+        assert any(a["threat_class"] == "data_exfiltration" for a in alerts)
+
+        # (f) SYN port scan (30 / 55 ports)
+        p = StreamPipeline(config=PipelineConfig(detection_profile=profile, suppression_seconds=0.0))
+        alerts = []
+        for port in range(1, scan_ports + 1):
+            alerts.extend(p.process({
+                "timestamp": _ts(port), "flow_id": f"scan-{port}",
+                "src_ip": "10.0.0.9", "dst_ip": "203.0.113.50",
+                "src_port": 45000, "dst_port": port, "protocol": "TCP",
+                "bytes_out": 60, "packets": 1, "syn": True, "tcp_flags": "SYN",
+            }))
+        assert any(a["threat_class"] == "reconnaissance" for a in alerts)

@@ -507,19 +507,108 @@ def discover_sources() -> list[dict[str, Any]]:
 
 
 def _pick_initial_source() -> dict[str, Any]:
+    """Prefer real live_spool when present; otherwise return honest idle empty state."""
     sources = discover_sources()
-    for preferred in ("wire_demo", "demo_fixture", "live_spool", "heavy_corpus"):
-        for s in sources:
-            if s["id"] == preferred:
-                return s
+    for s in sources:
+        if s["id"] == "live_spool":
+            return s
     return {
-        "id": "demo_fixture",
-        "label": "Demo Fixture",
-        "mode": "REPLAY",
-        "path": str(ROOT / "data" / "demo_flows.jsonl"),
+        "id": "none",
+        "label": "No Source Loaded",
+        "mode": "IDLE",
+        "path": "",
         "size_bytes": 0,
-        "filename": "demo_flows.jsonl",
+        "filename": "",
     }
+
+
+def _default_profile_for_source(source_id: str) -> str:
+    if source_id == "mawi_backbone":
+        return "public_high_noise"
+    if source_id in ("live_network", "live_spool", "upload"):
+        return "balanced_live"
+    return "standard"
+
+
+PUBLIC_WIFI_PRESET_RULES: list[dict[str, str]] = [
+    {"kind": "cidr", "value": "224.0.0.0/4", "note": "IPv4 multicast (mDNS/SSDP/IGMP)"},
+    {"kind": "cidr", "value": "239.255.255.250/32", "note": "SSDP discovery"},
+    {"kind": "cidr", "value": "255.255.255.255/32", "note": "IPv4 limited broadcast"},
+    {"kind": "cidr", "value": "ff02::/16", "note": "IPv6 link-local multicast"},
+    {"kind": "port", "value": "5353", "note": "mDNS discovery"},
+    {"kind": "port", "value": "1900", "note": "SSDP / UPnP"},
+    {"kind": "port", "value": "5355", "note": "LLMNR"},
+    {"kind": "port", "value": "67", "note": "DHCP server"},
+    {"kind": "port", "value": "68", "note": "DHCP client"},
+    {"kind": "port", "value": "123", "note": "NTP time sync"},
+    {"kind": "domain", "value": "googlevideo.com", "note": "Google/YouTube video CDN"},
+    {"kind": "domain", "value": "akamaiedge.net", "note": "Akamai CDN"},
+    {"kind": "domain", "value": "cloudfront.net", "note": "AWS CloudFront CDN"},
+    {"kind": "domain", "value": "cdn-apple.com", "note": "Apple OS/CDN"},
+    {"kind": "domain", "value": "windowsupdate.com", "note": "Windows Update"},
+    {"kind": "domain", "value": "gstatic.com", "note": "Google static CDN"},
+]
+
+
+def _incident_risk_score(inc: dict[str, Any]) -> float:
+    sev_w = {"critical": 4.0, "high": 3.0, "medium": 2.0, "low": 1.0}.get(
+        str(inc.get("highest_severity") or inc.get("severity") or "low").lower(), 1.0
+    )
+    agreement = max(1, int(inc.get("tool_agreement_count") or 1))
+    ev = inc.get("evidence_features") if isinstance(inc.get("evidence_features"), dict) else {}
+    intel_mult = 1.35 if ev.get("tls_ja3_intel_hit") or ev.get("triggered_rule") == "known_bad_ja3" else 1.0
+    repeat_cnt = max(1, int(inc.get("repeat_count") or 1))
+    repeat_mult = 1.0 + min(0.5, 0.1 * (repeat_cnt - 1))
+    return round(sev_w * (1.0 + 0.5 * (agreement - 1)) * intel_mult * repeat_mult, 2)
+
+
+def _why_and_next_step(alert: dict[str, Any]) -> tuple[str, str, str]:
+    ev = alert.get("evidence_features") if isinstance(alert.get("evidence_features"), dict) else {}
+    triggered = str(ev.get("triggered_rule") or alert.get("detector_id") or "heuristic")
+    why_ev = ev.get("why_it_fired")
+    next_ev = ev.get("suggested_next_step")
+    if isinstance(why_ev, str) and why_ev and isinstance(next_ev, str) and next_ev:
+        return triggered, why_ev, next_ev
+    tc = str(alert.get("threat_class") or "")
+    src = alert.get("src_ip") or "source"
+    dst = alert.get("dst_ip") or "destination"
+    if tc == "ddos":
+        return (
+            triggered,
+            f"Burst of {ev.get('flows_per_sec', '?')} ev/s ({ev.get('unique_sources', '?')} sources, SYN {ev.get('syn_ratio', 0)}) toward {dst}.",
+            "Check edge rate limits or mute if benign CDN/burst.",
+        )
+    if tc == "c2_beaconing":
+        return (
+            triggered,
+            f"Regular {ev.get('pair_interarrival_mean_s', '?')}s interval (CV {ev.get('pair_interarrival_cv', '?')}) between {src} and {dst}.",
+            "Verify process/app or Follow Flow to confirm periodicity.",
+        )
+    if tc == "dga_dns_tunnelling":
+        return (
+            triggered,
+            f"Unusual DNS query metadata from {src} (entropy {ev.get('dns_query_entropy', '?')}, len {ev.get('dns_query_length', '?')}).",
+            "Review domain/TXT rate or mute internal service.",
+        )
+    if tc == "encrypted_session_anomaly":
+        return (
+            triggered,
+            f"Rare or correlated TLS/QUIC metadata from {src} (no payload decrypted).",
+            "Check JA3/JA4/JA3S reputation and SNI.",
+        )
+    if tc == "reconnaissance":
+        return (
+            triggered,
+            f"{src} fanned out across {ev.get('source_host_fanout', '?')} hosts / {ev.get('source_port_fanout', '?')} ports.",
+            "Verify if authorized scanner; otherwise export offline block rule.",
+        )
+    if tc == "data_exfiltration":
+        return (
+            triggered,
+            f"High outbound/inbound byte ratio ({ev.get('out_in_byte_ratio', '?')}) from {src} to {dst}.",
+            "Inspect destination and Follow Flow volume.",
+        )
+    return triggered, str(alert.get("explanation") or "Passive metadata anomaly."), "Inspect evidence and Follow Flow."
 
 
 def _short_class(cls: str) -> str:
@@ -558,14 +647,18 @@ class DiodeGuardAPIState:
         self.live = LiveCaptureStream()
         src = _pick_initial_source()
         self.active_source = src
+        profile = _default_profile_for_source(src["id"])
+        self.detection_profile = profile
         self.controller = ReplayController(
-            src["path"],
+            src["path"] or str(ROOT / "data" / "demo_flows.jsonl"),
             source_id=src["id"],
             input_format="auto",
             max_events=5000,
         )
-        # Start with a warm slice processed so Monitor immediately shows real data.
-        if not self.controller.fixture_error and self.controller.total_events > 0:
+        self.controller.pipeline.config.detection_profile = profile
+        self.controller.pipeline.config.sensitivity_profile = profile
+        # Start with a warm slice processed only when a real source was selected.
+        if src["id"] != "none" and not self.controller.fixture_error and self.controller.total_events > 0:
             self.controller.step(self.controller.total_events)
         self._ml_cache: dict[str, Any] | None = None
         self._last_ml_sig: tuple[Any, ...] | None = None
@@ -668,12 +761,67 @@ class DiodeGuardAPIState:
     def get_allowlist(self) -> dict[str, Any]:
         with self.lock:
             doc = self._read_allowlist_doc()
+            rules = list(doc.get("rules") or [])
+            preset_active = any(r.get("preset") == "public_wifi" for r in rules)
             return {
                 "path": str(self.allowlist_path),
-                "rules": list(doc.get("rules") or []),
-                "count": len(doc.get("rules") or []),
+                "rules": rules,
+                "count": len(rules),
+                "public_wifi_preset_enabled": preset_active,
                 "network_action_taken": False,
             }
+
+    def toggle_public_wifi_preset(self, enabled: bool) -> dict[str, Any]:
+        """Add or remove the audited Public Wi-Fi infrastructure allowlist preset."""
+        with self.lock:
+            doc = self._read_allowlist_doc()
+            rules: list[dict[str, Any]] = [
+                r for r in (doc.get("rules") or []) if r.get("preset") != "public_wifi"
+            ]
+            if enabled:
+                existing_ids = {str(r.get("id")) for r in rules}
+                now = _utc_now()
+                for spec in PUBLIC_WIFI_PRESET_RULES:
+                    k, v = spec["kind"], spec["value"]
+                    sig = f"preset:public_wifi:{k}:{v}"
+                    rid = "pw-" + hashlib.sha256(sig.encode("utf-8")).hexdigest()[:10]
+                    if rid in existing_ids:
+                        continue
+                    rules.append({
+                        "id": rid,
+                        "kind": k,
+                        "value": v,
+                        "threat_class": None,
+                        "preset": "public_wifi",
+                        "note": spec["note"],
+                        "created_at": now,
+                    })
+            doc["rules"] = rules
+            self._write_allowlist_doc(doc)
+            return {
+                "ok": True,
+                "public_wifi_preset_enabled": bool(enabled),
+                "count": len(rules),
+                "network_action_taken": False,
+            }
+
+    def set_detection_profile(self, profile: str) -> dict[str, Any]:
+        """Switch detection profile and immediately re-evaluate the active source."""
+        prof = str(profile or "").strip().lower()
+        if prof not in ("standard", "balanced_live", "public_high_noise"):
+            raise ValueError(f"Unsupported detection profile: {profile!r}")
+        with self.lock:
+            self.detection_profile = prof
+            if self._is_live():
+                self.live.set_profile(prof)
+            elif self.active_source.get("id") != "none":
+                self.controller.reset()
+                self.controller.pipeline.config.detection_profile = prof
+                self.controller.pipeline.config.sensitivity_profile = prof
+                if not self.controller.fixture_error and self.controller.total_events > 0:
+                    self.controller.step(self.controller.total_events)
+            self._ml_cache = None
+            return {"ok": True, "detection_profile": prof}
 
     def mute_pattern(
         self,
@@ -797,12 +945,16 @@ class DiodeGuardAPIState:
                 raise ValueError(f"Unknown local source: {source_id!r}")
             self.running = False
             self.active_source = chosen
+            prof = _default_profile_for_source(chosen["id"])
+            self.detection_profile = prof
             self.controller = ReplayController(
                 chosen["path"],
                 source_id=chosen["id"],
                 input_format="auto",
                 max_events=5000,
             )
+            self.controller.pipeline.config.detection_profile = prof
+            self.controller.pipeline.config.sensitivity_profile = prof
             if not self.controller.fixture_error and self.controller.total_events > 0:
                 self.controller.step(self.controller.total_events)
             self._ml_cache = None
@@ -941,6 +1093,12 @@ class DiodeGuardAPIState:
                 a_out["muted_rule_id"] = None
             else:
                 a_out["muted_rule_id"] = None
+            triggered_rule, why_fired, next_step = _why_and_next_step(a_out)
+            a_out["triggered_rule"] = triggered_rule
+            a_out["why_it_fired"] = why_fired
+            a_out["suggested_next_step"] = next_step
+            a_out["why_summary"] = f"{why_fired} Next: {next_step}"
+            a_out["baseline_learning"] = bool(ev.get("baseline_learning"))
             a_out["metadata_only"] = True
             a_out["payload_decrypted"] = False
             a_out["advisory_mitigation"] = format_advisory_mitigation(a)
@@ -979,11 +1137,14 @@ class DiodeGuardAPIState:
             sensor_order = [s for s in ("DG", "Z", "S") if s in sensors_set] + sorted(sensors_set - {"DG", "Z", "S"})
             agreement = max(int(r.get("tool_agreement_count") or 1) for r in rows)
             any_muted = any(r.get("policy_status") == "suppressed_by_policy" for r in rows)
+            any_learning = all(bool(r.get("baseline_learning")) for r in rows)
             muted_reason = next((r.get("policy_reason") for r in rows if r.get("policy_reason")), None)
             muted_rule_id = next((r.get("muted_rule_id") for r in rows if r.get("muted_rule_id")), None)
             triage_status = rep.get("triage_status") or "open"
             if any_muted:
                 triage_state = "muted"
+            elif any_learning and triage_status == "open":
+                triage_state = "baseline_learning"
             else:
                 triage_state = triage_status
             inc_id = "inc-" + hashlib.sha256(f"{tc}|{src}|{dst}".encode("utf-8")).hexdigest()[:12]
@@ -1004,15 +1165,20 @@ class DiodeGuardAPIState:
                 "tool_agreement_count": agreement,
                 "multi_sensor_confirmed": agreement >= 2,
                 "triage_state": triage_state,
+                "baseline_learning": any_learning,
                 "muted_reason": muted_reason,
                 "muted_rule_id": muted_rule_id,
                 "metadata_only": True,
                 "payload_decrypted": False,
             }
+            inc["risk_score"] = _incident_risk_score(inc)
             incidents.append(inc)
 
-        # Sort newest first.
-        incidents.sort(key=lambda i: (parse_alert_epoch(i.get("last_seen")) or 0.0, _SEV_RANK.get(i["highest_severity"], 0)), reverse=True)
+        # Rank by composite risk score, then recency.
+        incidents.sort(
+            key=lambda i: (float(i.get("risk_score") or 0.0), parse_alert_epoch(i.get("last_seen")) or 0.0),
+            reverse=True,
+        )
         return incidents
 
     def get_alerts(
@@ -1076,6 +1242,7 @@ class DiodeGuardAPIState:
             grouped = self._build_incidents(chron)
             counts = {
                 "actionable": sum(1 for i in grouped if i["triage_state"] == "open"),
+                "baseline_learning": sum(1 for i in grouped if i["triage_state"] == "baseline_learning"),
                 "muted": sum(1 for i in grouped if i["triage_state"] in ("muted", "false_positive")),
                 "escalated": sum(1 for i in grouped if i["triage_state"] == "escalated"),
                 "all": len(grouped),
@@ -1083,6 +1250,8 @@ class DiodeGuardAPIState:
             tab_l = str(tab or "all").strip().lower()
             if tab_l == "actionable":
                 shown = [i for i in grouped if i["triage_state"] == "open"]
+            elif tab_l == "baseline_learning":
+                shown = [i for i in grouped if i["triage_state"] == "baseline_learning"]
             elif tab_l == "muted":
                 shown = [i for i in grouped if i["triage_state"] in ("muted", "false_positive")]
             elif tab_l == "escalated":
@@ -1185,6 +1354,34 @@ class DiodeGuardAPIState:
 
             cascade = snap.get("cascade") or {}
             cards = threat_analysis_cards(history, alerts)
+            # Compute real protocol mix & alerts-by-class for spacious Monitor graphs.
+            pm_counts: Counter[str] = Counter()
+            for r in history:
+                tg = _row_tag(r)
+                if tg == "quic":
+                    pm_counts["QUIC"] += 1
+                elif tg == "tls":
+                    pm_counts["TLS"] += 1
+                elif tg == "dns":
+                    pm_counts["DNS"] += 1
+                else:
+                    pm_counts[str(r.get("protocol") or "OTHER").upper()] += 1
+            pm_total = max(1, sum(pm_counts.values()))
+            protocol_mix = [
+                {"protocol": k, "count": v, "pct": round(v * 100.0 / pm_total, 1)}
+                for k, v in pm_counts.most_common(6)
+            ]
+            class_counts: Counter[str] = Counter(str(a.get("threat_class") or "") for a in alerts)
+            alerts_by_class = [
+                {"threat_class": tc, "label": _short_class(tc), "count": int(class_counts.get(tc, 0))}
+                for tc in THREAT_CLASSES
+            ]
+            active_profile = (
+                self.live.pipeline.config.detection_profile
+                if is_live
+                else self.controller.pipeline.config.detection_profile
+            )
+            preset_active = any(r.get("preset") == "public_wifi" for r in (doc.get("rules") or []))
             raw_sensors = read_real_sensor_status(ROOT)
             sensors = [
                 {
@@ -1244,6 +1441,11 @@ class DiodeGuardAPIState:
                     "alerts": pts,
                 },
                 "threat_cards": cards,
+                "protocol_mix": protocol_mix,
+                "alerts_by_class": alerts_by_class,
+                "detection_profile": active_profile,
+                "sensitivity_profile": active_profile,
+                "public_wifi_preset_enabled": preset_active,
                 "selected_incident": grouped_incidents[0] if grouped_incidents else None,
                 "consensus_feed": grouped_incidents[:12],
                 "metadata_only": True,

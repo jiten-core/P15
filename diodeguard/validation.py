@@ -219,10 +219,11 @@ class ValidationRun:
         label_field: str = "label",
         include_hash: bool = False,
         source_id: str = "validation",
+        detection_profile: str = "standard",
     ):
         self.max_events = None if max_events is None else max(0, int(max_events))
         self.pipeline = pipeline or StreamPipeline(
-            config=PipelineConfig(source_id=source_id)
+            config=PipelineConfig(source_id=source_id, detection_profile=detection_profile)
         )
         self.label_field = label_field
         self.include_hash = include_hash
@@ -561,12 +562,14 @@ def validate_file(
     base_epoch: float | None = None,
     label_field: str = "label",
     include_hash: bool = False,
+    detection_profile: str = "standard",
 ) -> dict[str, Any]:
     run = ValidationRun(
         max_events=max_events,
         label_field=label_field,
         include_hash=include_hash,
         source_id=source_id or "validation",
+        detection_profile=detection_profile,
     )
     run.add_file(
         path, input_format=input_format, source_id=source_id, base_epoch=base_epoch
@@ -583,12 +586,14 @@ def validate_inputs(
     base_epoch: float | None = None,
     label_field: str = "label",
     include_hash: bool = False,
+    detection_profile: str = "standard",
 ) -> dict[str, Any]:
     run = ValidationRun(
         max_events=max_events,
         label_field=label_field,
         include_hash=include_hash,
         source_id=source_id or "validation",
+        detection_profile=detection_profile,
     )
     for path in expand_inputs(paths):
         run.add_file(

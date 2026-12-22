@@ -184,3 +184,50 @@ def test_tranco_allowlisted_domain_not_flagged_by_ngram_rule():
         assert hit is None
     finally:
         dmod.is_tranco_allowlisted = orig
+
+
+def test_balanced_live_suppresses_hotspot_keepalives_and_ntp_while_catching_slow_c2():
+    # 5 short push-notification keepalives every 2s -> silent under balanced_live
+    live_pipe = StreamPipeline(config=PipelineConfig(suppression_seconds=0.0, sensitivity_profile="balanced_live"))
+    alerts = []
+    for i in range(5):
+        alerts.extend(live_pipe.process({
+            "timestamp": _ts(i * 2), "flow_id": f"push-{i}",
+            "src_ip": "10.1.2.3", "dst_ip": "142.250.1.10",
+            "src_port": 51000, "dst_port": 5228, "protocol": "TCP",
+            "bytes_out": 80, "packets": 1, "tcp_flags": "PSH,ACK",
+        }))
+    assert [a for a in alerts if a["threat_class"] == "c2_beaconing"] == []
+
+    # 8 periodic NTP queries every 10s -> silent under balanced_live
+    for i in range(8):
+        alerts.extend(live_pipe.process({
+            "timestamp": _ts(i * 10), "flow_id": f"ntp-{i}",
+            "src_ip": "10.1.2.3", "dst_ip": "162.159.200.1",
+            "src_port": 49152, "dst_port": 123, "protocol": "UDP",
+            "bytes_out": 90, "packets": 1,
+        }))
+    assert [a for a in alerts if a["threat_class"] == "c2_beaconing"] == []
+
+    # 8 real periodic C2 check-ins every 30s -> STILL DETECTED under balanced_live!
+    for i in range(8):
+        alerts.extend(live_pipe.process({
+            "timestamp": _ts(i * 30), "flow_id": f"real-c2-{i}",
+            "src_ip": "10.1.2.3", "dst_ip": "198.51.100.77",
+            "src_port": 54000, "dst_port": 8443, "protocol": "TCP",
+            "bytes_out": 240, "bytes_in": 180, "packets": 4,
+        }))
+    assert any(a["threat_class"] == "c2_beaconing" for a in alerts)
+
+
+def test_live_wifi_pcapng_zero_false_alerts_under_balanced_live():
+    from pathlib import Path
+    from diodeguard.adapters.pcap import PCAPAdapter
+    from diodeguard.pipeline import run_adapter
+
+    wifi_path = Path(__file__).resolve().parents[1] / "var" / "spool" / "live_wifi.pcapng"
+    if not wifi_path.is_file():
+        return
+    pipe = StreamPipeline(config=PipelineConfig(source_id="live_spool", sensitivity_profile="balanced_live"))
+    alerts = list(run_adapter(PCAPAdapter(wifi_path, source_id="live_spool"), pipe))
+    assert alerts == []

@@ -88,9 +88,9 @@ export function MLTab() {
         <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
           <Stat label="TRAINING ROWS" value={String(rpt.samples ?? '—')} />
           <Stat label="REAL DATA SHARE" value={prov.real_pct != null ? `${prov.real_pct}%` : '80.2%'} />
-          <Stat label="MACRO F1" value={macro.f1 != null ? Number(macro.f1).toFixed(3) : '—'} />
-          <Stat label="MACRO PR-AUC" value={macro.pr_auc != null ? Number(macro.pr_auc).toFixed(3) : '—'} />
-          <Stat label="MACRO FPR" value={macro.false_positive_rate != null ? Number(macro.false_positive_rate).toFixed(4) : '—'} />
+          <Stat label="MACRO F1" value={macro.f1 != null ? Number(macro.f1).toFixed(3) : '—'} title="Harmonic mean of precision and recall across all 6 threat classes (1.0 is best)." />
+          <Stat label="MACRO PR-AUC" value={macro.pr_auc != null ? Number(macro.pr_auc).toFixed(3) : '—'} title="Area under the Precision-Recall curve; reliable for imbalanced cyber threats (1.0 is best)." />
+          <Stat label="MACRO FPR" value={macro.false_positive_rate != null ? Number(macro.false_positive_rate).toFixed(4) : '—'} title="False Positive Rate: fraction of benign flows mistakenly flagged (0.0 is best)." />
         </div>
 
         {err && <div className="text-[11.5px] px-2.5 py-1.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--crit)', color: 'var(--crit)' }}>{err}</div>}
@@ -119,9 +119,9 @@ export function MLTab() {
                 <tr className="text-left text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-3)', borderBottom: '1px solid var(--border)' }}>
                   <th className="py-1.5 pr-2">Class</th>
                   <th className="py-1.5 pr-2">Model</th>
-                  <th className="py-1.5 pr-2 text-right">F1</th>
-                  <th className="py-1.5 pr-2 text-right">PR-AUC</th>
-                  <th className="py-1.5 text-right">FPR</th>
+                  <th className="py-1.5 pr-2 text-right" title="Harmonic mean of precision and recall (1.0 is best)">F1</th>
+                  <th className="py-1.5 pr-2 text-right" title="Precision-Recall Area Under Curve (imbalance-aware score)">PR-AUC</th>
+                  <th className="py-1.5 text-right" title="False Positive Rate on benign flows (lower is better)">FPR</th>
                 </tr>
               </thead>
               <tbody>
@@ -198,9 +198,9 @@ export function MLTab() {
   )
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+function Stat({ label, value, title }: { label: string; value: string; title?: string }) {
   return (
-    <div className="px-2.5 py-2 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+    <div className="px-2.5 py-2 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }} title={title}>
       <div className="text-[9.5px] uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>{label}</div>
       <div className="text-[16px] font-semibold mono">{value}</div>
     </div>

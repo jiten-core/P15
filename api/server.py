@@ -51,6 +51,14 @@ class SourceSelectRequest(BaseModel):
     custom_path: str | None = None
 
 
+class ProfileSelectRequest(BaseModel):
+    profile: str = Field(..., pattern="^(standard|balanced_live|public_high_noise)$")
+
+
+class PresetToggleRequest(BaseModel):
+    enabled: bool
+
+
 class ReplayControlRequest(BaseModel):
     action: str = Field(..., pattern="^(play|pause|reset|step|finish|load_latest_spool|set_speed)$")
     step_size: int = Field(default=8, ge=1, le=500)
@@ -197,6 +205,19 @@ def create_app() -> FastAPI:
     @app.get("/api/allowlist")
     def api_allowlist() -> dict[str, Any]:
         return app.state.dg.get_allowlist()
+
+    @app.post("/api/allowlist/preset/public-wifi")
+    def api_allowlist_public_wifi(req: PresetToggleRequest) -> dict[str, Any]:
+        res = app.state.dg.toggle_public_wifi_preset(req.enabled)
+        return {**res, "overview": app.state.dg.get_overview()}
+
+    @app.post("/api/profile/select")
+    def api_profile_select(req: ProfileSelectRequest) -> dict[str, Any]:
+        try:
+            res = app.state.dg.set_detection_profile(req.profile)
+            return {**res, "overview": app.state.dg.get_overview()}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/allowlist/mute")
     def api_allowlist_mute(req: AllowlistMuteRequest) -> dict[str, Any]:

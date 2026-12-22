@@ -71,6 +71,12 @@ export interface AlertItem {
   deduplication_status?: string
   deduplication_key?: string
   explanation?: string
+  triggered_rule?: string
+  why_it_fired?: string
+  suggested_next_step?: string
+  why_summary?: string
+  baseline_learning?: boolean
+  risk_score?: number
   missing_fields?: string[]
   evidence_features?: Record<string, unknown>
   metadata_only: boolean
@@ -87,6 +93,7 @@ export interface IncidentsResponse {
   tab: string
   tab_counts: {
     actionable: number
+    baseline_learning?: number
     muted: number
     escalated: number
     all: number
@@ -111,6 +118,7 @@ export interface AllowlistResponse {
   path: string
   rules: AllowlistRule[]
   count: number
+  public_wifi_preset_enabled?: boolean
   network_action_taken: boolean
 }
 
@@ -161,6 +169,11 @@ export interface OverviewResponse {
     alerts: { timestamp: string; epoch: number | null; severity: string; confidence: number; threat_class: string; flow_id: string }[]
   }
   threat_cards: ThreatCard[]
+  protocol_mix?: ProtocolHierarchyItem[]
+  alerts_by_class?: { threat_class: string; label: string; count: number }[]
+  detection_profile?: 'standard' | 'balanced_live' | 'public_high_noise' | string
+  sensitivity_profile?: string
+  public_wifi_preset_enabled?: boolean
   selected_incident: AlertItem | null
   consensus_feed: AlertItem[]
   metadata_only: boolean
