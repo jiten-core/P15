@@ -29,7 +29,12 @@ This increment makes DiodeGuard easier to feed with real passive metadata, valid
 
 These are local checks on the repository machine; synthetic results are not production capacity or accuracy claims.
 
-- **Test suite:** `python -m pytest -q` → **149 passed**.
+- **Test suite:** `python -m pytest -q` → **`219 passed, 1 warning`**.
+- **Real-world & lab evidence:**
+  - `var/datasets/mawi_2025_slice.pcap` (`147,778` real ISP packets): `325.35 pkt/s`, **`925.58 Mbps` represented**, `p95 = 4.40 ms`, `56.8 MB` RAM (`var/reports/mawi_bench.json`; post-v2.4.0 noise reduction emitted **`107` alerts = `0.072%`**, `1` `ddos`).
+  - `var/spool/live_wifi.pcapng` (`676` real Wi-Fi packets) & live `v2.3.0+` Wi-Fi (`3,276` packets): **`0` parse errors, `0` false DDoS alerts**.
+  - `models_bundle/` (`9,720` rows, **`80.25%` real:** `IoT-23` + `CTU-13 S10` + `real-dga-674k` + `heavy_wire_corpus`, `122` features): Macro **F1 `0.9235`**, **PR-AUC `0.9684`**, **FPR `0.0049`** (`production_accuracy_claim: false`).
+  - `api/` + `web/` React SOC: E2E browser verified in Dark & Light modes (`0` console errors, `0` HTTP 4xx/5xx); `diodeguard/correlator.py` (`DG+S` Suricata consensus) and `diodeguard/policy.py` (audited reversible allowlist + local triage) wired end-to-end.
 - **CLI/demo replay:** 64 events processed, 10 alerts across all six classes, 22 duplicates suppressed.
 - **Zeek smoke:** Zeek DNS TXT log accepted with `--input-format zeek` (auto-detected as `zeek`), one DNS tunneling alert with `metadata_only: True`, no `payload`; `validate_data.py --strict` returned `strict_ok: true`; CEF export started with `CEF:0|DiodeGuard|DiodeGuard|1.0|`.
 - **Worker/preflight/SIEM smoke:** preflight OK; worker cycle 1 processed 1 event, wrote 1 alert and 1 appended CEF export; cycle 2 wrote 0 new alerts with cumulative processed count still 1; health state written; single-instance lock, logs, and graceful stop verified in tests.
@@ -104,4 +109,4 @@ Each report includes: `report_version`, `generated_at`, disclosure text, `produc
 - **Health auth/TLS lifecycle:** static bearer token and user-managed certificates only; no automated rotation, issuance, RBAC, or audit log.
 - **Distributed deployment:** single-host only; no distributed queue/broker, HA failover, or KMS/HSM integration.
 - **Production validation:** real labeled traffic from the target enclave is still required before operational accuracy or capacity claims. Local synthetic/benchmark/soak outputs are not production metrics. The ML Lab simulation trains on generated synthetic features and scores exported replay snapshots for mechanics demonstration only; its validation metrics and advisory scores are not calibrated probabilities or production accuracy and never change heuristic alerts.
-- **Optional ML packages:** scikit-learn/LightGBM are still optional and not installed here; pure-Python inference remains the tested default.
+- **Optional ML packages:** `scikit-learn` and `numpy` are installed on the primary dev machine for training optional adapters and the pure-JSON DGA GBDT; `lightgbm`, `xgboost`, and `torch` remain optional and uninstalled. Pure-Python inference remains the runtime default with zero heavy ML dependencies.

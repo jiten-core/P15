@@ -5,7 +5,14 @@ This file tracks engineering details that complement `docs/TAD.md` and the post-
 ## One-way trust boundary
 All adapters are passive collectors or replay readers. The normalized event interface is intentionally unidirectional: source -> parser -> bounded feature state -> detector -> alert sink -> dashboard. There is no network client in the core detection path, response path, probe generator, inline enforcement hook, or payload decryption component. The optional analyst copilot is disabled by default, receives allowlisted structured alerts only, and is excluded from the core detection import path; safety checks are enforced in `tests/test_safety.py` and documented in `diodeguard/safety.py` and `docs/SECURITY_REVIEW.md`.
 
-The only network-capable code is `diodeguard/copilot.py` (explicit opt-in, excluded from core) and the operational `scripts/health_server.py` (stdlib loopback-only read-only `GET`/`HEAD` `/health` and `/metrics`, with optional static bearer token and user-supplied TLS). Neither is part of core detection.
+Components outside `diodeguard/` preserve the same boundary:
+- **`api/` (`server.py`, `state.py`, `live_capture.py`):** loopback-only (`127.0.0.1:8000`) FastAPI + SSE server serving the React SOC (`web/dist/`), local triage (`var/state/feedback.jsonl`), audited reversible allowlist (`var/state/allowlist.json`), local uploads (`var/uploads/`), saved exports (`var/exports/`), SHA-256 live alert log (`var/state/alerts_live.jsonl`), and `GET /api/storage`.
+- **`web/` (React + Vite + TypeScript + Tailwind + Recharts):** primary Passive SOC console with Dark/Light modes, Structured Alert Schema View, Admin Visibility legend, and Wireshark-grade Explorer (`0` payloads).
+- **`companion/` (`block_agent.py`):** optional standalone out-of-band firewall companion strictly separate from `diodeguard/`.
+- **`scripts/lab/` (`loopback_lab.py`, `wsl_netns_lab.sh`) & `lab/`:** safe Tier 2 (`127.0.0.1`) and Tier 3 (`10.99.0.0/24` no-internet netns) test topologies.
+- **Additional core modules:** `diodeguard/adapters/suricata.py` (`eve.json`), `diodeguard/correlator.py` (cross-sensor `DG+Z+S` consensus), `diodeguard/policy.py` (allowlist & triage), `diodeguard/flow_agg.py` (streaming 5-tuple aggregator + `is_pure_ack`), `diodeguard/intel.py` (97 abuse.ch JA3 hashes + Tranco Top-100k bigram perplexity), and `diodeguard/models/gbdt.py` (pure-Python JSON tree walker).
+
+The only network-capable code is `diodeguard/copilot.py` (explicit opt-in, excluded from core), the operational `scripts/health_server.py` (stdlib loopback-only read-only `GET`/`HEAD` `/health` and `/metrics`, with optional static bearer token and user-supplied TLS), and `api/server.py` (strictly `127.0.0.1`). None is part of core detection.
 
 ## Streaming state and late-event policy
 - `RollingFeatures` (see `diodeguard/features.py`) maintains bounded per-pair, per-source, per-destination/protocol, DNS, TLS fingerprint, and destination-novelty state using ordered mappings and capped deques. Hot-path snapshots prune expired history and aggregate windows in single passes over bounded histories.

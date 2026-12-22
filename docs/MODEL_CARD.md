@@ -6,7 +6,7 @@
 
 Built by `scripts/build_real_bundle.py` with a **per-source chronological 70/30 temporal split** (zero random-row leakage, zero IP/`flow_id` features, same-source benign rows retained to prevent cross-source shortcut bias). The dashboard automatically selects and runs this bundle silently on loaded traffic.
 
-- **Training rows:** `9,720` total (**`7,800` = `80.2%` real**):
+- **Training rows:** `9,720` total (**`7,800` = `80.25%` real**, `122` features):
   - **`4,600`** real **Stratosphere IoT-23** flows across 6 captures (`34-1`, `1-1`, `8-1`, `20-1`, `21-1`, `42-1`)
   - **`1,600`** real **CTU-13 Scenario 10** flows (`800` Rbot ICMP DDoS + `800` Normal university flows)
   - **`1,600`** real **25-family DGA DNS** flows (`real-dga-674k`, sampled from `337,500` DGA + `337,398` legit domains via `scripts/build_real_dga_jsonl.py`)
@@ -61,7 +61,7 @@ All models run **pure-Python inference** (`diodeguard/models/inference.py`) on p
 
 | Bundle Path | Dataset & Size | Split Strategy | Validation Highlights (`production_accuracy_claim: false`) |
 |---|---|---|---|
-| `models_bundle/` | Deterministic synthetic features (840 rows, 34 features) | Time-ordered | Baseline shipped bundle for instant offline startup |
+| `models_bundle/` | **Current default shipped bundle** (`9,720` rows: `4,600` IoT-23 + `1,600` CTU-13 S10 + `1,600` real DGA + `1,920` heavy wire PCAP, `122` features) | Per-source 70/30 chronological | **Macro F1 `0.9235`**, PR-AUC **`0.9684`**, Precision **`0.9305`**, Recall **`0.9169`**, FPR **`0.0049`** (see Section 1) |
 | `var/corpus/models_bundle_heavy/` | 12,000-packet 2-wave wire-format corpus (121 features, 3,600 held-out) | 70/30 time-ordered | All 6 classes `logistic` · **Macro F1 `0.926`**, Precision **`1.000`**, Recall **`0.875`**, PR-AUC **`0.891`**, **FPR `0.000`** |
 | `var/datasets/models_bundle_iot23/` | **Real Stratosphere IoT-23 Scenario 34-1 (Mirai Botnet)** (23,145 real flows, 119 features, 6,944 held-out) | 70/30 time-ordered | **`ddos` (exported `isolation_forest`):** **F1 `0.9937`** (P `0.9879`, R `0.9996`, PR-AUC `0.99997`, FPR `0.0237`)<br>**`c2_beaconing` (`logistic`):** **F1 `0.9674`** (P `0.9380`, R `0.9986`, PR-AUC `0.8716`, FPR `0.0305`) |
 

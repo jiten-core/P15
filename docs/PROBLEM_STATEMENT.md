@@ -1,69 +1,43 @@
 # DiodeGuard — Problem Statement Mapping
 
-This document maps the exact problem statement ("AI-Based Detection of Cyber
-Threats in Unidirectional IP Traffic") to where each requirement is implemented
-in this repository, what evidence backs it, and what remains open. Open items
-are tracked in `TODO.md` section I; nothing below claims production accuracy.
+This document maps the exact problem statement (*"AI-Based Detection of Cyber Threats in Unidirectional IP Traffic"*) to where each requirement is implemented, what measured local evidence backs it, and what remains open. Nothing below claims production accuracy.
 
 ## Threats to detect
 
 | # | Threat | Detector | Main features | Evidence |
 |---|---|---|---|---|
-| a | Volumetric / protocol DDoS (SYN floods, UDP reflection, spoofed sources) | `ddos.rolling_window` (`diodeguard/detectors.py`) | 1s/10s/60s flow/packet/byte rates, unique sources (exact or sketch-estimated), source entropy, protocol mix, SYN ratio, rate change | Demo replay DDoS alerts; detector tests with benign counterexamples |
-| b | Botnet C2 beaconing | `c2.beacon_periodicity` | Inter-arrival mean/std/CV, repeat count, regularity, destination-set size, byte consistency | Demo replay C2 alerts; beacon-interval plot in Traffic & Captures |
-| c | DGA domains and DNS tunnelling | `dns.entropy_ngram` | Query/label length, character entropy, trigram rarity, unique subdomains, record-type mix, query rate | Demo replay DNS alerts; DNS length/entropy plot |
-| d | Malware in encrypted sessions (metadata only) | `tls.metadata_rarity` | JA3-style TLS fingerprint novelty/prevalence, TLS version, destination novelty, packet-size/timing summaries; QUIC long-header version/packet-type/DCID-length fingerprint on UDP/443 | TLS alerts carry `metadata_only: true`, `payload_decrypted: false`; QUIC parsing test asserts no payload is retained (`tests/test_adapters.py`) |
-| e | Reconnaissance and port scanning | `recon.scan_fanout` | Unique destination hosts/ports over 10s/60s/300s, fan-out rate, distinct services, failure ratio | Demo replay recon alerts; fan-out plot |
-| f | Data exfiltration | `exfil.directional_ratio` | Outbound/inbound byte ratio, sustained outbound volume, large-flow count, destination novelty, link/service baseline z-scores | Demo replay exfiltration alerts; directional-bytes plot |
+| a | Volumetric / protocol DDoS (SYN floods, UDP reflection/amplification, spoofed sources) | `ddos.rolling_window` (`diodeguard/detectors.py`) | 1s/10s/60s flow/packet/byte rates, unique sources (exact or `LinearCountingSketch`), source entropy, protocol mix, SYN ratio, UDP reflector ports (`53,123,161,389,1900,11211`), rate change vs baseline | Real IoT-23 + CTU-13 S10 bundle F1 **`0.992`**; live Wi-Fi & single-source HTTPS FP guards (`tests/test_noise_reduction.py`) |
+| b | Botnet C2 beaconing | `c2.beacon_periodicity` | Inter-arrival mean/std/CV (`>= 0.25s` min gap, pure-ACK filtered), repeat count, regularity, destination-set size, byte consistency | Real IoT-23 bundle F1 **`0.916`**; loopback lab beacon detected live |
+| c | DGA domains and DNS tunnelling | `dns.entropy_ngram` + `models_bundle/dga_gbdt.json` | Query/label length, character entropy, trigram rarity, Tranco Top-100k bigram perplexity & Top-5k allowlist, record-type mix, query rate; 12-feature pure-JSON GBDT | Real 25-family DGA (`real-dga-674k`) bundle F1 **`0.992`**; GBDT seen F1 **`0.846`**, LOFO unseen F1 **`0.534`** (`FPR <= 1%`) |
+| d | Malware in encrypted sessions (metadata only) | `tls.metadata_rarity` + `diodeguard/intel.py` | **JA3 + JA4 + JA3S** server correlation, **97 real abuse.ch SSLBL malware JA3 hashes**, SNI, **QUIC long-header & short-header** identification, packet-size/timing summaries | `metadata_only: true`, `payload_decrypted: false` enforced across tests; heavy wire corpus leak-free F1 **`0.650`** |
+| e | Reconnaissance and port scanning | `recon.scan_fanout` | Unique destination hosts/ports over 10s/60s/300s (pure-ACK filtered), fan-out rate, distinct services, failure ratio | Real IoT-23 bundle F1 **`0.992`**; loopback lab 35-port scan detected live |
+| f | Data exfiltration | `exfil.directional_ratio` + `exfil_iforest.json` | Outbound/inbound byte ratio, sustained outbound volume, large-flow count, destination novelty, online Welford link/service z-scores, benign-only calibrated `IsolationForest` | Heavy wire corpus F1 **`1.000`**; calibrated IF F1 **`0.923` / PR-AUC `0.983`** |
 
 ## Architectural constraints
 
 | # | Constraint | How it is enforced |
 |---|---|---|
-| a | Read-only ingest, no return path | Every adapter/collector reads local files only. `tests/test_safety.py` scans core modules for forbidden network/control imports and asserts the machine-readable boundary in `diodeguard/safety.py`, also shown in the Benchmark & Safety tab. |
-| b | No payload decryption | PCAP/sFlow adapters parse headers and TLS ClientHello / QUIC long-header fields only and discard payload bytes; alerts never contain payload fields. |
-| c | Streaming, not batch | `StreamPipeline` processes events incrementally (pull-based iterator, event-time windows, bounded lateness policy) and the dashboard replays step-by-step with live KPI/alert updates. |
-| d | Defined throughput target | Measured locally and reported honestly in `README.md` (Benchmark section): repeated-fixture synthetic replay meets ~5,000 events/sec on the named test machine; a high-diversity 20k synthetic corpus measures ~703 events/sec. Neither is a production guarantee — re-measure on target hardware. The dashboard Benchmark tab re-runs the measurement on the loaded input. |
-| e | Standardized alert schema | `diodeguard/schema.py` alert contract: `timestamp`, `flow_id`, `threat_class`, `confidence`, `severity`, `evidence_features`, `model_version`, `explanation`, plus TAD provenance fields (`schema_version`, `detector_id`, `source_id`, `deduplication_key`, `confidence_semantics`, `missing_fields`). Dashboard Alerts & Evidence tab shows the full record and exports filtered alerts as JSONL. |
+| a | Read-only ingest, no return path | All adapters, collectors, and workers read local files only. `tests/test_safety.py` AST-scans `diodeguard/` forbidding `socket`, `requests`, `httpx`, `subprocess`, `cryptography`, and control terms. The FastAPI console (`api/`) lives outside `diodeguard/` and binds strictly to **`127.0.0.1`**. |
+| b | No payload decryption | `PCAPAdapter`/`SFlowAdapter` parse headers, DNS questions, TLS ClientHello/ServerHello (`JA3`/`JA4`/`JA3S`/`SNI`), and QUIC long/short headers only; payload bytes are discarded immediately. Zero payload columns anywhere in the UI or API (`payload_bytes_stored: 0`). |
+| c | Streaming, not batch | `StreamPipeline` processes incrementally with pull-based backpressure, event-time windows, bounded lateness, TTL eviction, Two-Stage Cascade telemetry, and live SSE streaming (`GET /api/stream`) into the React SOC console (`web/`). |
+| d | Defined throughput target | Measured locally on named hardware: **~5.0k ev/s** repeated synthetic JSONL (`p95 = 0.41 ms`), **~2.8k pkt/s** real Wi-Fi `.pcapng`, **325.35 pkt/s** raw 147,778-packet **MAWI 2025 ISP backbone** (**`925.58 Mbps` represented**, `p95 = 4.40 ms`, `56.8 MB` RAM). |
+| e | Standardized alert schema + chain of custody | `diodeguard/schema.py` emits required + TAD provenance fields, `mitre_attack`, `repeat_count`, and SHA-256 `prev_hash` chaining (`verify_alert_chain`). Cross-sensor consensus merges Suricata `eve.json` (`DG+S` / `DG+Z+S`). Offline advisory mitigation packs (`nftables`, `iptables`, `Suricata`, `WinFW`) are strictly `advisory_only: true, executed: false`. |
 
 ## Ingest: simulated and real networks
 
-The same pipeline consumes simulated fixtures and real passive exports —
-closing the gap between demo and enclave deployment is a data problem, not a
-code fork:
+- **Adapters (`diodeguard/adapters/`):** JSONL, PCAP/pcapng (including Windows Npcap `DLT_NULL` loopback, JA3/JA4/JA3S, QUIC long & short headers), NetFlow v5/v9, IPFIX, sFlow v5, Zeek TSV/JSON (`conn`/`dns`/`ssl`), and **Suricata `eve.json`** (correlated via `diodeguard/correlator.py`).
+- **Noise reduction (`diodeguard/flow_agg.py`, `alerts.py`, `detectors.py`, `policy.py`):** streaming 5-tuple aggregator, pure-ACK filtering, single-source HTTPS DDoS suppression, millisecond beacon guard, Tranco allowlist guard, repeat-count + escalation-only deduplication, and audited reversible `var/state/allowlist.json`.
+- **Real-data validation:** `scripts/validate_data.py --strict` verified on `heavy_labeled.pcap`, `live_wifi.pcapng`, `loopback_lab.pcapng`, and `mawi_2025_slice.pcap` (147,778 real ISP packets → **`107` alerts = `0.072%`** in v2.4.0).
 
-- Adapters (`diodeguard/adapters/`): JSONL, PCAP/pcapng (Ethernet/raw IP/Linux
-  cooked, IPv4/IPv6, TCP/UDP, DNS + TLS ClientHello + QUIC long-header
-  metadata), NetFlow v5/v9, IPFIX, sFlow v5, Zeek TSV/JSON (`conn`/`dns`/`ssl`).
-- `scripts/validate_data.py` produces a read-only coverage report for real
-  local files (parse/missingness/distributions, `--strict` mode) with
-  `production_accuracy_claim: false`.
-- `SpoolCollector` + worker (`scripts/collect.py`, `scripts/run_worker.py`)
-  tail diode-dropped files locally with durable checkpoints; no sockets.
+## Dashboards & UX
 
-## ML simulation
+- **Primary console — React + Vite + TypeScript + FastAPI SSE (`web/` + `api/`, `http://127.0.0.1:8000`):** Vercel/Linear Dark & Light SOC with quiet Sensor Health Strip, Datadog-style stacked alert-count bars over monochrome rate curve, Grouped Incidents Consensus (`×count`, duration, `DG`/`DG+S`), **Structured Alert Schema View** (`Structured Fields` ↔ `Full Alert JSON` + **Admin Visibility** legend), reversible Allowlist drawer, Wireshark-grade Traffic Explorer (`Flows ↔ Packets`, autocomplete + syntax validation, clickable Protocol Hierarchy, Conversations, `Follow Flow`), **AI / ML Lab**, **Benchmark & Safety** (including **Local On-Disk Storage Paths** table).
+- **Fallback console — Streamlit (`dashboard/app.py`):** preserved with light/dark theme toggle and local spool auto-refresh polling (`2/5/10s`).
 
-`AI / ML Lab` tab (and `scripts/simulate_ml.py`): trains a local per-class
-model bundle on deterministic synthetic features and scores the loaded
-replay's feature snapshots — advisory only, never alters heuristic alerts,
-metrics are fixture-only. The same pure-Python bundles can be trained on
-labeled real features via `scripts/train_models.py`.
+## Remaining known gaps (tracked honestly)
 
-## Dashboard UX
-
-Vercel-style light/dark console (`dashboard/theme.py`): neutral token ramps,
-monochrome interactive emphasis, hue reserved for severity/status, SVG +
-Material icons (no emoji), 4pt spacing scale, fixed type scale with tabular
-numerals, quiet motion with `prefers-reduced-motion` support. Tabs: Monitor,
-Alerts & Evidence, Traffic & Captures (Wireshark-style metadata explorer plus
-entity/throughput summaries), AI / ML Lab, Benchmark & Safety. The native
-data grid follows Streamlit's base theme; token-based tables flip with the
-light/dark toggle.
-
-## Known gaps (tracked in TODO.md section I)
-
-- JA4/JA3S-style server correlation (JA3-style client fingerprint exists).
-- QUIC short-header flows are plain UDP events (no version available).
-- Live spool auto-refresh in the dashboard is manual-refresh today.
-- Real-network validation numbers must be measured on target hardware with
-  representative traffic before any field claim.
+- Real-world throughput on raw single-core Python PCAP parsing is `~325 pkt/s` on MAWI 2025 (1 Gbps+ sustained links require horizontal sharding or upstream Zeek/Suricata metadata extraction).
+- No dashboard login/RBAC (console is intentionally loopback-only `127.0.0.1`).
+- Static shared-secret HMAC signing and optional loopback health bearer token/TLS; no automated KMS/HSM or cert rotation.
+- Encrypted malware (`encrypted_session_anomaly`) still uses `heavy_wire_corpus` rows pending real labeled modern TLS 1.3/QUIC malware PCAPs (no 1D-CNN shipped without real labeled encrypted PCAPs).
+- Site-specific calibration and validation on target enclave traffic are required before operational accuracy claims (`production_accuracy_claim: false`).

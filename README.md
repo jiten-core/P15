@@ -14,14 +14,15 @@ DiodeGuard is a read-only, passive network-threat detection prototype for one-wa
 ## Quick start
 
 ```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-source .venv/bin/activate
-pip install -r requirements.txt
-python -m diodeguard.cli --input data/demo_flows.jsonl --output alerts.jsonl
-streamlit run dashboard/app.py
-# plug-and-play alternative: ensures data/wire_demo.pcap + models_bundle/ exist, starts the dashboard, opens the browser
-python scripts/run_demo.py        # Windows: double-click run_demo.bat
+# Primary one-command React + FastAPI Passive SOC (http://127.0.0.1:8000)
+.\install.ps1          # Windows first-time setup (macOS/Linux: ./install.sh)
+.\start_soc.ps1        # Or double-click start_all.bat / run dist\DiodeGuard.exe
+.\stop_all.bat         # Stop background capture/server processes on Windows
+
+# CLI & Streamlit fallback
+python -m diodeguard.cli --input data/demo_flows.jsonl --output var/alerts.jsonl
+.\start_soc.ps1 -Ui streamlit   # Or: streamlit run dashboard/app.py
+python scripts/run_demo.py      # Windows: double-click run_demo.bat
 ```
 
 Run tests:
@@ -36,7 +37,8 @@ The synthetic demo fixture is simulated traffic, not live production traffic. He
 
 ### Input adapters (`diodeguard/adapters/`)
 - `JSONLAdapter` — streams normalized JSONL records; malformed lines/objects are counted and skipped safely.
-- `PCAPAdapter` — passive Wireshark-compatible capture metadata adapter for **classic PCAP and pcapng** (big/little endian, Section/Interface/Enhanced/Simple/obsolete Packet blocks, interface `if_tsresol`/`if_tsoffset`, unknown blocks skipped safely) over Ethernet/raw IP/Linux cooked, IPv4/IPv6, TCP/UDP. Extracts DNS question metadata, TLS ClientHello handshake metadata/SNI/JA3-style fingerprint, and QUIC long-header metadata (version, packet type, DCID length on UDP/443 long-header packets; Initial-packet decryption is never performed). No sockets, no payload decryption.
+- `SuricataAdapter` (`diodeguard/adapters/suricata.py`) — passive reader for Suricata `eve.json` alert records; correlated with DiodeGuard alerts via `diodeguard/correlator.py` for multi-sensor consensus (`DG` / `DG+S` / `DG+Z` / `DG+Z+S`) without decrypting payloads.
+- `PCAPAdapter` — passive Wireshark-compatible capture metadata adapter for **classic PCAP and pcapng** (big/little endian, Section/Interface/Enhanced/Simple/obsolete Packet blocks, interface `if_tsresol`/`if_tsoffset`, Windows Npcap **`DLT_NULL`** loopback, unknown blocks skipped safely) over Ethernet/raw IP/Linux cooked, IPv4/IPv6, TCP/UDP. Extracts DNS question metadata, TLS ClientHello/ServerHello handshake metadata/SNI/**`JA3` + `JA4` + `JA3S`**, and **QUIC long-header & short-header** metadata on UDP/443 (never decrypts Initial packets). No sockets, no payload decryption.
 - `NetFlowAdapter` — passive NetFlow v5 and v9 parser. v9 decodes template/options/data flowsets, IPv4/IPv6 fields, variable-length fields, export/uptime timestamps, skips unresolved data templates safely, and retains templates across packets in the supplied file.
 - `IPFIXAdapter` — passive IPFIX (NetFlow v10) template/options/data-set parser with RFC 7011 enterprise IEs, IPv4/IPv6 fields, variable-length records, and export/observation timestamps.
 - `SFlowAdapter` — passive sFlow v5 datagram/flow-sample parser (flow samples and expanded flow samples) that reduces raw packet headers through the same non-decrypting header parser and discards payload bytes. sFlow has no wall-clock timestamp; pass `--sflow-base-epoch` (or `base_epoch`) for deterministic timestamp assignment.
@@ -81,7 +83,13 @@ The synthetic demo fixture is simulated traffic, not live production traffic. He
 - Durable state is written atomically to a JSON checkpoint (default `.diodeguard-collector-checkpoint.json` inside the spool directory). Malformed files/records are counted and reported without crashing the collector.
 - `scripts/collect.py --spool-dir DIR --once` processes visible files; omit `--once` to poll locally (optionally `--max-cycles N`, `--poll-seconds`). No outbound sockets are opened.
 
-### Dashboard (`dashboard/app.py`, `dashboard/logic.py`, `.streamlit/config.toml`)
+### React + FastAPI Passive SOC Console (`api/`, `web/`) — Primary UI
+Served locally on **`http://127.0.0.1:8000`** (strictly loopback-only, **outside `diodeguard/`** so AST safety guarantees stay intact; Streamlit `dashboard/` remains as fallback):
+- **`api/`** (`server.py`, `state.py`, `live_capture.py`): FastAPI + Server-Sent Events (`GET /api/stream`), grouped incidents (`GET /api/incidents`), audited reversible allowlist (`GET/POST/DELETE /api/allowlist`), local triage (`POST /api/triage`), filtered JSONL export, advisory-only rule packs (`GET /api/mitigation/pack/{fmt}`), Wireshark-grade traffic explorer (`mode=flows|packets`, syntax validation, protocol hierarchy, conversations, `Follow Flow`), local storage layout (`GET /api/storage`), and append-only SHA-256 live alert log (`var/state/alerts_live.jsonl`).
+- **`web/`** (React + Vite + TypeScript + Tailwind + Recharts): Obsidian Dark/Light console with quiet Sensor Health Strip, Datadog-style stacked alert histogram over monochrome rate curve, Grouped Incidents Consensus (`×count`, `DG`/`DG+S`), **Structured Alert Schema View** (`Structured Fields` ↔ `Full Alert JSON`) + **Admin Visibility** legend, reversible Allowlist drawer, Wireshark-grade Explorer (`0` payloads, bracketed IPv6), **AI / ML Lab**, and **Benchmark & Safety** with **Local Storage Paths** table.
+- **Additional layers:** `diodeguard/correlator.py` (cross-sensor consensus), `diodeguard/policy.py` (allowlist & triage feedback), `diodeguard/flow_agg.py` (streaming 5-tuple aggregator + `is_pure_ack`), `diodeguard/intel.py` (97 abuse.ch JA3 hashes + Tranco Top-100k bigram perplexity & Top-5k allowlist), `companion/block_agent.py` (optional out-of-band firewall companion, strictly outside `diodeguard/`), and `scripts/lab/` (`loopback_lab.py`, `wsl_netns_lab.sh`).
+
+### Streamlit Fallback Dashboard (`dashboard/app.py`, `dashboard/logic.py`, `.streamlit/config.toml`)
 A Vercel-style Streamlit + Plotly console (light/dark toggle in the sidebar; both modes share one neutral token system so panels, controls, and charts flip together) with five tabs — **Monitor**, **Alerts & Evidence**, **Traffic & Captures**, **AI / ML Lab**, and **Benchmark & Safety** — and simplified source controls. The Traffic & Captures tab adds a Wireshark-style metadata explorer (no payload columns) plus entity/throughput summaries (unique sources/destinations, DNS/TLS/QUIC counts, capture span, represented Mbps, top destinations by outbound bytes). The visual system (`dashboard/theme.py`) follows a strict colour language: neutral ramps for structure, monochrome black/white for interactive emphasis, and hue reserved for severity/status dots only; icons are inline SVG or Material Symbols (no emoji), spacing uses a 4pt token scale, type uses a fixed scale with tabular numerals, and motion is limited to short fade/rise transitions (disabled under `prefers-reduced-motion`):
 1. **Input sources:** demo replay (synthetic fixture), local capture/export (auto-detected format), **upload Wireshark capture** (`.pcap`/`.pcapng`/`.cap`, staged as a local content-hashed read-only temp copy under a 100 MiB cap), passive adapter snapshot (`DIODEGUARD_PASSIVE_ADAPTER`, refreshable read-only snapshot with optional auto-refresh polling of the local file every 2/5/10s for diode-fed spool drops, never a socket), and alert JSONL review.
 2. **Replay controls:** start/resume, pause, reset, step 1, finish replay, events/tick speed, tick interval, and a 5,000-event dashboard display cap with explicit truncation warning.
@@ -104,8 +112,8 @@ Alert filters cover threat class, severity, confidence range, time range (all / 
 - Evaluation reports precision, recall, F1, PR-AUC, false-positive rate, and mean detection delay when timestamps/detection timestamps are supplied.
 - Optional **scikit-learn Isolation Forest** adapter: fits on benign training rows, exports trees into the JSON artifact, and scores them with pure-Python path-length logic in `inference.py`. Requires `scikit-learn` only at training time.
 - Optional **LightGBM** adapter: exports boosted trees into the JSON artifact and scores them with pure-Python GBDT tree traversal. Requires `lightgbm` only at training time.
-- Optional model paths raise a clear `ImportError` naming the missing package when the dependency is absent; `inference.py` never imports scikit-learn or LightGBM. In this environment scikit-learn/LightGBM are not installed; the optional training paths and handcrafted exported-tree artifacts are covered by tests for ImportError behavior and pure-Python scoring.
-- **Per-class bundle (`diodeguard/models/bundle.py`, `scripts/train_models.py`):** trains one-vs-rest models for each of the six threat classes, evaluates candidates per class, selects the best candidate by validation score (auto mode tries logistic plus any installed optional adapters, recording skipped candidates with reasons), writes `<class>.json` + `bundle.json` manifest + `evaluation_report.json` with per-class and macro metrics. Bundle scores are calibrated only on the local labeled validation split. A trained bundle (synthetic features, seed 1337) is shipped in `models_bundle/` and can be loaded/scored from the dashboard AI / ML Lab tab — see [`docs/MODEL.md`](docs/MODEL.md) for where the model lives and how to retrain it.
+- Optional model paths raise a clear `ImportError` naming the missing package when the dependency is absent; `inference.py` and `gbdt.py` never import scikit-learn or LightGBM. On the primary Windows dev machine `scikit-learn` and `numpy` are installed (used for training optional adapters and the pure-JSON DGA GBDT), while `lightgbm`, `xgboost`, and `torch` remain optional and uninstalled.
+- **Per-class bundle (`diodeguard/models/bundle.py`, `scripts/build_real_bundle.py`, `scripts/train_models.py`):** trains one-vs-rest models for each of the six threat classes with per-source chronological 70/30 splits (zero IP/`flow_id` features). The shipped `models_bundle/` contains **`9,720` rows (`80.25%` real:** `4,600` IoT-23 + `1,600` CTU-13 S10 + `1,600` real 25-family DGA + `1,920` heavy wire PCAP, **`122` features**), Macro **F1 `0.9235`**, **PR-AUC `0.9684`**, **FPR `0.0049`** (`production_accuracy_claim: false`), plus **`models_bundle/dga_gbdt.json`** (`202 KB`, 60 trees, `0.0` sklearn parity). See [`docs/MODEL.md`](docs/MODEL.md) and [`docs/MODEL_CARD.md`](docs/MODEL_CARD.md).
 - **Deterministic labeled synthetic dataset (`diodeguard/synthetic.py`):** generates interleaved benign + six-class feature records for local ML exercises and tests; all reported synthetic metrics are fixture-only and explicitly not production accuracy.
 - **Synthetic ML simulation (`diodeguard/models/simulation.py`, `scripts/simulate_ml.py`):** trains a per-class bundle on generated synthetic features and scores exported/replayed feature snapshots, returning per-class validation metrics, thresholds, per-record model scores, trigger counts, feature coverage, `production_accuracy_claim: false`, and a synthetic-simulation disclosure. It is advisory only, never changes deterministic heuristic alerts, and never adds payload data.
 
@@ -277,6 +285,8 @@ Three additional fresh isolated sustained timing-only runs measured **5,334, 5,5
 
 A deterministic 20,000-event synthetic corpus benchmark (`--synthetic-events 20000`, seed 1337) measured 20,000 events, 1,918 alerts, 702.83 events/sec, p50/p95/p99/max latency 1.116 / 2.510 / 3.529 / 7.478 ms, 1.48 represented Mbps, 28.46 s wall time, 27.92 CPU seconds, and 25.7 MB peak Python memory. The p95 latency target is met, but the 5,000 events/sec throughput target is **not** met on that high-diversity synthetic workload, which churns state and evicts keys more than the repeated fixture. Do not generalize either result beyond its workload.
 
+**Real-world MAWI 2025 ISP backbone benchmark (`var/reports/mawi_bench.json`, `var/datasets/mawi_2025_slice.pcap`):** `147,778` real backbone packets (`10.95 MB` PCAP, `1.063s` capture span) measured **`325.35` events/sec** raw PCAP, **`925.58 Mbps` represented**, `p50=2.95 ms`, **`p95=4.40 ms`**, `p99=6.28 ms`, `56.8 MB` peak RAM (`315` alerts emitted / `188,489` suppressed; post-v2.4.0 noise reduction emitted **`107` alerts = `0.072%`** with `1` `ddos` alert). **Live Wi-Fi (`v2.3.0+`):** `3,276` real packets → **`0` active alerts / `0` false DDoS**.
+
 Stress overloading (`scripts/stress_benchmark.py --events 20000 --buffer-capacity 64 --max-events 512 --max-keys 256`, synthetic) demonstrated:
 - Overload: offered 256 events to a capacity-64 buffer → 64 buffered, **192 dropped**, `degraded=true`; draining processed the 64 buffered events (4 alerts) and kept queue depth 0.
 - Bounded state limits respected: events 512, pairs/sources/destinations/dest-proto/DNS clients ≤256, DNS n-grams ≤8192; 60,047 evictions counted.
@@ -284,7 +294,7 @@ Stress overloading (`scripts/stress_benchmark.py --events 20000 --buffer-capacit
 
 ## Tests
 
-The pytest suite currently contains **149 tests** across 22 test modules (latest local run: `149 passed`). Coverage includes schema/normalization, missing fields, feature windows, TTL/state caps, sketches and exact-vs-estimate flags, timestamp ordering/late policy, detector positives and benign counterexamples, alert schema validation, event-by-event streaming, malformed-input handling, deduplication, bounded buffer/overload state, replay regression with six-class coverage and deterministic evidence, JSONL/PCAP/pcapng/NetFlow v5/v9/IPFIX/sFlow/Zeek adapters, Zeek spool tailing, collector spooling/checkpointing, real-data validation and label metrics, benchmark, synthetic generators/stress, baselines, models/calibration/evaluation, per-class ML bundle, synthetic ML simulation/report CLI, copilot guardrails, dashboard logic (auto-format replay, pcapng upload staging, flow metadata history), configuration/checkpoints/queue/retention/signing/health/worker/CLI resume, local SIEM exporters, preflight/service rendering, single-instance lock, logging, worker disk guard/error containment, soak invariants/checkpoint continuity, health bearer auth/TLS, and expanded safety review checks.
+The pytest suite currently contains **219 tests** across 36 test modules (latest local run: `219 passed, 1 warning`). Coverage includes schema/normalization, golden regression, SHA-256 `prev_hash` forensics, streaming 5-tuple flow aggregation (`diodeguard/flow_agg.py`), pure-ACK & Wi-Fi false-positive guards, escalation-only deduplication, JA3/JA4/JA3S & QUIC long/short-header parsing, Windows `DLT_NULL` loopback capture, Suricata `eve.json` cross-sensor correlation, audited allowlist & triage persistence, loopback-only FastAPI + SSE console API (`tests/test_api.py`), optional `companion/` safety guardrails, Two-Stage Cascade & pure-Python GBDT parity (`0.0`), adapters (JSONL/PCAP/pcapng/NetFlow v5/v9/IPFIX/sFlow/Zeek/Suricata), collector/queue/retention/signing/health/worker/soak, and strict AST safety enforcement (`tests/test_safety.py`).
 
 ```bash
 python -m pytest -q
@@ -359,7 +369,11 @@ P15/
     health_server.py
     train_models.py
     simulate_ml.py
-  tests/               # 162 tests across 24 test modules
+  tests/               # 219 tests across 36 test modules
+  api/                 # loopback-only FastAPI + SSE server & live tshark streamer
+  web/                 # React + Vite + TypeScript + Tailwind + Recharts SOC console
+  companion/           # optional out-of-band firewall companion (outside diodeguard/)
+  lab/                 # optional Docker lab compose file
   docs/
     PRD.md
     PROBLEM_STATEMENT.md
@@ -379,8 +393,8 @@ The repository includes local production-increment primitives: runtime config wi
 ## Known limitations
 - Metadata-only indicators are probabilistic and may miss threats that blend into normal behavior.
 - Heuristic scores are not calibrated probabilities; synthetic fixtures validate behavior, demo flow, and code paths, not field accuracy. Synthetic ML evaluation metrics (even those reporting 1.0 on generated fixtures), benchmark numbers, and soak results are not production accuracy or capacity claims. Validation report label metrics depend entirely on supplied labels and representative data.
-- PCAP adapter supports classic PCAP and pcapng (Section/Interface/Enhanced/Simple/obsolete Packet blocks, interface timestamp resolution/offset options) and basic IPv4/IPv6 headers. QUIC coverage is long-header metadata only (version/packet type/DCID length on UDP/443); short-header packets carry no version and stay plain UDP flow events, and no QUIC Initial decryption or SNI extraction is attempted. NetFlow/IPFIX/sFlow adapters decode common template/IE/header metadata subsets, skip unresolved templates safely, and do not implement every vendor option template or full packet capture semantics; IPFIX/sFlow enterprise/vendor extensions beyond known IEs are ignored. sFlow timestamps rely on an explicit base epoch. Zeek ingestion covers `conn`/`dns`/`ssl` TSV and JSON logs; other log types are counted/skipped rather than normalized.
-- Optional scikit-learn/LightGBM training dependencies are not installed in the default test environment; the default ML/evaluation path is pure-Python logistic + bundle, and exported tree artifacts are scored without those libraries. Install the optional packages to train those model types.
+- PCAP adapter supports classic PCAP and pcapng (Section/Interface/Enhanced/Simple/obsolete Packet blocks, interface timestamp resolution/offset options) and basic IPv4/IPv6 headers. QUIC coverage includes long-header metadata (version/packet type/DCID length) and short-header identification on UDP/443; no QUIC Initial decryption or SNI extraction is attempted. NetFlow/IPFIX/sFlow adapters decode common template/IE/header metadata subsets, skip unresolved templates safely, and do not implement every vendor option template or full packet capture semantics; IPFIX/sFlow enterprise/vendor extensions beyond known IEs are ignored. sFlow timestamps rely on an explicit base epoch. Zeek ingestion covers `conn`/`dns`/`ssl` TSV and JSON logs; other log types are counted/skipped rather than normalized.
+- Optional `lightgbm`/`xgboost`/`torch` training dependencies are not installed in the default environment (`scikit-learn` and `numpy` are installed for training). Runtime inference for logistic, exported IsolationForest, and exported GBDT (`models_bundle/dga_gbdt.json`) is pure Python with zero heavy ML runtime dependencies.
 - Collector/queue/worker/health/signing are local-process and local-file components; the durable queue is not a distributed broker. The health server is loopback-only and read-only with optional static bearer token and user-supplied TLS cert/key, not full authentication/RBAC or certificate lifecycle management. Retention operates on a single active alert file plus numbered backups. HMAC signing requires shared-secret key management and is not asymmetric identity attestation. SIEM export writes local files only; delivery to any external SIEM is an enclave-controlled follow-up and is not implemented.
 - Service renderers only generate systemd unit/Windows service installer text; they never install, elevate, or start a service. Generated Windows installers require an administrator to run outside DiodeGuard; systemd hardening fields should be reviewed per host.
 - Dashboard Wireshark upload staging writes a content-hashed local temp copy for read-only metadata replay; it does not capture live interfaces or decrypt payloads. ML Lab simulation trains and evaluates on generated synthetic features, so its validation metrics (including perfect scores on separable synthetic data) and replay-snapshot predictions demonstrate mechanics only and are not production accuracy or calibrated probabilities.

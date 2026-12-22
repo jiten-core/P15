@@ -2,12 +2,17 @@
 
 This document describes how to run DiodeGuard's local production increment safely. It complements `docs/TAD.md`, `docs/ARCHITECTURE.md`, and `docs/SECURITY_REVIEW.md`.
 
-## 1. Deployment boundary
+## 1. Deployment boundary & one-command launchers
 
+- **One-command launchers (Windows / POSIX):**
+  - `.\install.ps1` (`./install.sh`) — sets up environment & checks optional capture tools (`dumpcap`/`tshark`).
+  - `.\start_soc.ps1` (or double-click `start_all.bat` / `dist\DiodeGuard.exe`) — launches the **React + FastAPI Passive SOC** at `http://127.0.0.1:8000` (pass `-Ui streamlit` for the Streamlit fallback). Optional sidecar `scripts/capture_spool.py` drops rotating `.pcapng` files into `var/spool/` outside `diodeguard/`.
+  - `.\stop_all.bat` — stops background capture/server processes on Windows.
+- **All data stays local under the repository folder** (`GET /api/storage`, zero OS temp staging, zero cloud): `var/state/feedback.jsonl`, `var/state/allowlist.json`, `var/state/alerts_live.jsonl` (SHA-256 hash-chained), `var/uploads/`, `var/spool/`, `var/corpus/`, `var/datasets/`, `var/reports/`, `var/exports/`, and `models_bundle/`.
 - All ingest is **local read-only file access**: replay files, passive exports, or files dropped into a local spool directory. DiodeGuard does not open outbound connections, send probes, perform handshakes, decrypt payloads, block traffic, or invoke enforcement actions.
-- In a real enclave, sensors/exporters deliver metadata across a one-way transfer or data diode into an enclave-owned spool directory. The dashboard, health endpoint, and optional copilot stay inside the enclave or an explicitly reviewed approved path.
+- In a real enclave, sensors/exporters deliver metadata across a one-way transfer or data diode into an enclave-owned spool directory. The dashboard, API (`127.0.0.1:8000`), health endpoint (`127.0.0.1:8787`), and optional copilot stay inside the enclave or an explicitly reviewed approved path.
 - Alerts, logs, checkpoints, queue files, and signatures are local files. Review file-system permissions so only the DiodeGuard service account and authorized analysts can read alert/evidence data or write state/spool files.
-- The only network-listening component is `scripts/health_server.py`, which **refuses non-loopback hosts** and serves read-only `GET`/`HEAD` `/health` and `/metrics`. It is intended for local monitoring agents only and now supports an optional shared bearer token (`--token`, `--token-file`, `DIODEGUARD_HEALTH_TOKEN`, constant-time comparison) and optional user-supplied TLS cert/key (TLS >= 1.2). Without a configured token it is unauthenticated; do not expose it on a LAN or proxy it to untrusted networks. It has no user accounts/RBAC or automatic token/certificate rotation.
+- Network-listening components are strictly loopback-only (`127.0.0.1`/`localhost`/`::1`): `api/server.py` (primary React SOC + SSE console) and `scripts/health_server.py` (read-only `GET`/`HEAD` `/health` and `/metrics` with optional shared bearer token `--token`/`--token-file`/`DIODEGUARD_HEALTH_TOKEN` and optional user-supplied TLS >= 1.2). Neither should be exposed on a LAN or untrusted network.
 - The optional analyst copilot (`diodeguard/copilot.py`) is disabled by default and excluded from the detection path. Core detection, collector, worker, retention, signing, and health modules never depend on it.
 
 ## 2. Runtime configuration
