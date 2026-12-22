@@ -77,7 +77,7 @@ def create_app() -> FastAPI:
 
     app = FastAPI(
         title="DiodeGuard Passive SOC API",
-        version="2.5.1",
+        version="2.5.2",
         docs_url="/api/docs",
         redoc_url=None,
         lifespan=lifespan,
