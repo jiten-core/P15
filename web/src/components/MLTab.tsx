@@ -67,10 +67,22 @@ export function MLTab() {
             <div className="text-[11px]" style={{ color: 'var(--text-3)' }}>
               {String(rpt.dataset_source || 'IoT-23 + CTU-13 S10 + Real DGA + heavy wire PCAP')} · production_accuracy_claim: false
             </div>
+            <div className="text-[11px]" style={{ color: 'var(--high)' }}>
+              Advisory simulation only — heuristic alerts are unchanged and no actions are executed.
+            </div>
           </div>
           <button disabled={busy || !data?.bundle_present} onClick={runScore} className="dg-btn-primary px-3 py-1.5 text-[11.5px] cursor-pointer">
             {busy ? 'Scoring…' : 'Score Current Capture'}
           </button>
+        </div>
+
+        <div
+          className="text-[11px] px-2.5 py-1.5 rounded"
+          style={{ background: 'var(--surface-2)', border: '1px solid var(--border-strong)', color: 'var(--text-2)' }}
+          role="note"
+          aria-label="ML advisory disclosure"
+        >
+          <strong>Advisory simulation, not production detection:</strong> ML scoring runs locally on synthetic/uploaded capture metadata, never modifies or replaces Stage 1 heuristic alerts, takes no blocking action, and makes no production-accuracy claim. Scores shown here are local benchmark/simulation results.
         </div>
 
         <div className="grid grid-cols-2 md:grid-cols-5 gap-2">

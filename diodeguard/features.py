@@ -177,6 +177,17 @@ class RollingFeatures:
         # Compact global-window records (epoch, src_ip, dst_ip, protocol) keep
         # snapshots cheap while still bounded by max_events.
         self.events: deque[tuple[float, Any, Any, Any]] = deque(maxlen=self.max_events)
+        # O(1)-amortized aggregates for the global window on chronological
+        # streams. Rebuilt/fallback scanned when events arrive out of order or
+        # when feature state is restored from a checkpoint.
+        self._global_window: deque[tuple[float, Any, Any, Any]] = deque()
+        self._global_anchor: float | None = None
+        self._global_window_valid = False
+        self._global_chronological = True
+        self._global_count = 0
+        self._global_src_counts: dict[Any, int] = {}
+        self._global_dst_counts: dict[Any, int] = {}
+        self._global_proto_counts: dict[Any, int] = {}
         self.by_pair: OrderedDict[tuple[Any, Any, Any], dict[str, Any]] = OrderedDict()
         self.by_source: OrderedDict[Any, dict[str, Any]] = OrderedDict()
         self.by_dest: OrderedDict[tuple[Any, Any], dict[str, Any]] = OrderedDict()
@@ -233,6 +244,82 @@ class RollingFeatures:
         epoch = record.get("epoch")
         return float(epoch) if epoch is not None else 0.0
 
+    # ------------------------------------------------- global window cache
+    @staticmethod
+    def _count_inc(counts: dict[Any, int], key: Any) -> None:
+        counts[key] = counts.get(key, 0) + 1
+
+    @staticmethod
+    def _count_dec(counts: dict[Any, int], key: Any) -> None:
+        remaining = counts.get(key, 0) - 1
+        if remaining > 0:
+            counts[key] = remaining
+        else:
+            counts.pop(key, None)
+
+    def _reset_global_cache(self) -> None:
+        self._global_window.clear()
+        self._global_anchor = None
+        self._global_window_valid = False
+        self._global_count = 0
+        self._global_src_counts = {}
+        self._global_dst_counts = {}
+        self._global_proto_counts = {}
+
+    def _advance_global_window(
+        self,
+        ts: float,
+        src: Any,
+        dst: Any,
+        protocol: Any,
+        window: float,
+    ) -> None:
+        """Maintain global-window aggregates incrementally on ordered streams."""
+        if not self._global_chronological:
+            return
+        if not self._global_window_valid:
+            self._reset_global_cache()
+            lower = ts - window
+            for row in self.events:
+                epoch = row[0]
+                if not (lower <= epoch <= ts):
+                    continue
+                self._global_window.append(row)
+                self._global_count += 1
+                self._count_inc(self._global_src_counts, row[1])
+                if row[2] is not None:
+                    self._count_inc(self._global_dst_counts, row[2])
+                if row[3] is not None:
+                    self._count_inc(self._global_proto_counts, row[3])
+            self._global_anchor = ts
+            self._global_window_valid = True
+            return
+
+        row = (ts, src, dst, protocol)
+        self._global_window.append(row)
+        self._global_count += 1
+        self._count_inc(self._global_src_counts, src)
+        if dst is not None:
+            self._count_inc(self._global_dst_counts, dst)
+        if protocol is not None:
+            self._count_inc(self._global_proto_counts, protocol)
+
+        lower = ts - window
+        max_rows = len(self.events)
+        while self._global_window:
+            first = self._global_window[0]
+            if first[0] < lower or len(self._global_window) > max_rows:
+                self._global_window.popleft()
+                self._global_count -= 1
+                self._count_dec(self._global_src_counts, first[1])
+                if first[2] is not None:
+                    self._count_dec(self._global_dst_counts, first[2])
+                if first[3] is not None:
+                    self._count_dec(self._global_proto_counts, first[3])
+            else:
+                break
+        self._global_anchor = ts
+
     def _prune_records(self, records: deque, cutoff: float) -> None:
         """Drop records that can no longer fall inside any future event-time window."""
         while records and self._event_epoch(records[0]) < cutoff:
@@ -265,6 +352,10 @@ class RollingFeatures:
         if self.watermark is not None and ts < self.watermark:
             self.late_accepted += 1
             self.last_event_late_accepted = True
+            # Out-of-order arrival breaks the chronological rolling cache;
+            # fall back to the exact bounded-event scan for this instance.
+            self._global_chronological = False
+            self._global_window_valid = False
         if self.watermark is None or ts > self.watermark:
             self.watermark = ts
 
@@ -463,6 +554,7 @@ class RollingFeatures:
         if global_cutoff is not None:
             while self.events and self.events[0][0] < global_cutoff:
                 self.events.popleft()
+        self._advance_global_window(ts, src, dst, event.get("protocol"), global_window)
 
         snapshot = self._snapshot(event, anchor)
         snapshot["late_dropped"] = False
@@ -510,34 +602,50 @@ class RollingFeatures:
 
         # Global rolling window (60s): event count, unique sources/entropy, protocol mix
         global_window = max(self.config.ddos_windows) if self.config.ddos_windows else 60.0
-        lower_bound = anchor - global_window
-        window_count = 0
-        window_first: float | None = None
-        window_last: float | None = None
-        source_counts: dict[Any, int] = {}
-        protocol_counts: dict[Any, int] = {}
-        dst_counts: dict[Any, int] = {}
-        for row in self.events:
-            epoch = row[0]
-            if not (lower_bound <= epoch <= anchor):
-                continue
-            window_count += 1
-            if window_first is None or epoch < window_first:
-                window_first = epoch
-            if window_last is None or epoch > window_last:
-                window_last = epoch
-            src_value = row[1]
-            source_counts[src_value] = source_counts.get(src_value, 0) + 1
-            dst_value = row[2]
-            if dst_value is not None:
-                dst_counts[dst_value] = dst_counts.get(dst_value, 0) + 1
-            protocol_value = row[3]
-            if protocol_value is not None:
-                protocol_counts[protocol_value] = protocol_counts.get(protocol_value, 0) + 1
-        if window_first is None:
-            window_first = anchor
-        if window_last is None:
-            window_last = anchor
+        if (
+            self._global_window_valid
+            and self._global_chronological
+            and self._global_anchor == anchor
+        ):
+            window_count = self._global_count
+            if self._global_window:
+                window_first: float | None = self._global_window[0][0]
+                window_last: float | None = self._global_window[-1][0]
+            else:
+                window_first = anchor
+                window_last = anchor
+            source_counts = self._global_src_counts
+            protocol_counts = self._global_proto_counts
+            dst_counts = self._global_dst_counts
+        else:
+            lower_bound = anchor - global_window
+            window_count = 0
+            window_first = None
+            window_last = None
+            source_counts = {}
+            protocol_counts = {}
+            dst_counts = {}
+            for row in self.events:
+                epoch = row[0]
+                if not (lower_bound <= epoch <= anchor):
+                    continue
+                window_count += 1
+                if window_first is None or epoch < window_first:
+                    window_first = epoch
+                if window_last is None or epoch > window_last:
+                    window_last = epoch
+                src_value = row[1]
+                source_counts[src_value] = source_counts.get(src_value, 0) + 1
+                dst_value = row[2]
+                if dst_value is not None:
+                    dst_counts[dst_value] = dst_counts.get(dst_value, 0) + 1
+                protocol_value = row[3]
+                if protocol_value is not None:
+                    protocol_counts[protocol_value] = protocol_counts.get(protocol_value, 0) + 1
+            if window_first is None:
+                window_first = anchor
+            if window_last is None:
+                window_last = anchor
         source_entropy = _entropy_from_counts(source_counts, window_count)
         if None in source_counts:
             unique_counts = {k: v for k, v in source_counts.items() if k is not None}
@@ -552,7 +660,10 @@ class RollingFeatures:
             bits=self.config.sketch_bits,
         )
         protocol_total = sum(protocol_counts.values())
-        protocol_mix = {str(k): round(v / protocol_total, 4) for k, v in protocol_counts.items()} if protocol_total else {}
+        protocol_mix = {
+            str(k): round(v / protocol_total, 4)
+            for k, v in sorted(protocol_counts.items(), key=lambda item: str(item[0]))
+        } if protocol_total else {}
         top_destination_concentration = round(max(dst_counts.values()) / window_count, 4) if window_count and dst_counts else None
 
         # DDoS destination/protocol window metrics
@@ -677,128 +788,159 @@ class RollingFeatures:
             if source_state else []
         )
         scan_by_window: dict[str, dict[str, Any]] = {}
+        exfil_by_window: dict[str, dict[str, Any]] = {}
         max_hosts = 0
         max_ports = 0
         max_services = 0
         max_fanout_rate = 0.0
-        for window in self.config.scan_windows:
-            rows = within(source_records, window)
-            label = f"{int(window) if float(window).is_integer() else window}s"
-            if not rows:
-                scan_by_window[label] = {
-                    "unique_hosts": 0,
-                    "unique_ports": 0,
-                    "distinct_services": 0,
-                    "connection_failure_ratio": None,
-                }
-                continue
-            hosts: set[Any] = set()
-            ports: set[Any] = set()
-            services: set[Any] = set()
-            outcome_total = 0
-            failures = 0
-            for row in rows:
-                if row.get("pure_ack"):
-                    continue
-                dst_value = row.get("dst_ip")
-                if dst_value is not None:
-                    hosts.add(dst_value)
-                port_value = row.get("dst_port")
-                if port_value is not None:
-                    ports.add(port_value)
-                    services.add(SERVICE_PORTS.get(port_value, f"port-{port_value}"))
-                outcome = row.get("connection_outcome")
-                if outcome is not None:
-                    outcome_total += 1
-                    if str(outcome).lower() in OUTCOME_FAILURES:
-                        failures += 1
-            max_hosts = max(max_hosts, len(hosts))
-            max_ports = max(max_ports, len(ports))
-            max_services = max(max_services, len(services))
-            max_fanout_rate = max(max_fanout_rate, len(hosts) / window if window > 0 else 0.0)
-            scan_by_window[label] = {
-                "unique_hosts": len(hosts),
-                "unique_ports": len(ports),
-                "distinct_services": len(services),
-                "connection_failure_ratio": round(failures / outcome_total, 4) if outcome_total else None,
-            }
+
         all_outcome_total = 0
         all_failures = 0
         source_destinations: set[Any] = set()
         for row in source_records:
-            outcome = row.get("connection_outcome")
+            outcome = row["connection_outcome"]
             if outcome is not None:
                 all_outcome_total += 1
                 if str(outcome).lower() in OUTCOME_FAILURES:
                     all_failures += 1
-            dst_value = row.get("dst_ip")
+            dst_value = row["dst_ip"]
             if dst_value is not None:
                 source_destinations.add(dst_value)
         connection_failure_ratio = (
             round(all_failures / all_outcome_total, 4) if all_outcome_total else None
         )
 
-        # Exfiltration window features
-        exfil_by_window: dict[str, dict[str, Any]] = {}
-        chosen_exfil: dict[str, Any] = {}
-        for window in self.config.exfil_windows:
-            label = f"{int(window) if float(window).is_integer() else window}s"
-            rows = within(source_records, window)
-            if not rows:
-                entry = {
-                    "bytes_out": None,
-                    "bytes_in": None,
-                    "out_in_ratio": None,
-                    "outbound_rate_bytes_per_s": None,
-                    "large_flow_count": 0,
-                    "window_seconds": window,
-                    "missing_bytes_out": 0,
-                    "missing_bytes_in": 0,
-                }
-                exfil_by_window[label] = entry
-                if int(window) == 300:
-                    chosen_exfil = entry
-                continue
+        scan_windows = tuple(self.config.scan_windows)
+        exfil_windows = tuple(self.config.exfil_windows)
+        all_windows = sorted(set(scan_windows) | set(exfil_windows))
+
+        def _empty_scan_entry() -> dict[str, Any]:
+            return {
+                "unique_hosts": 0,
+                "unique_ports": 0,
+                "distinct_services": 0,
+                "connection_failure_ratio": None,
+            }
+
+        def _empty_exfil_entry(window: float) -> dict[str, Any]:
+            return {
+                "bytes_out": None,
+                "bytes_in": None,
+                "out_in_ratio": None,
+                "outbound_rate_bytes_per_s": None,
+                "large_flow_count": 0,
+                "window_seconds": window,
+                "missing_bytes_out": 0,
+                "missing_bytes_in": 0,
+            }
+
+        def _window_label(w: float) -> str:
+            return f"{int(w) if float(w).is_integer() else w}s"
+
+        if all_windows and source_records:
+            # Windows are nested age thresholds, so one descending pass over the
+            # rows in [anchor - max_window, anchor] produces every scan/exfil
+            # snapshot without re-scanning the bounded history per window.
+            end = bisect_right(source_records, anchor, key=lambda r: r["epoch"])
+            hosts_set: set[Any] = set()
+            ports_set: set[Any] = set()
+            services_set: set[Any] = set()
+            outcome_total = 0
+            failures = 0
+            exfil_rows = 0
             out_count = 0
             in_count = 0
-            out_sum_raw = 0.0
-            in_sum_raw = 0.0
+            out_sum = 0.0
+            in_sum = 0.0
             large_flows = 0
-            for row in rows:
-                bytes_out_value = row.get("bytes_out")
+            window_index = 0
+
+            def _close_window(w: float) -> None:
+                nonlocal max_hosts, max_ports, max_services, max_fanout_rate
+                label = _window_label(w)
+                if w in scan_windows and label not in scan_by_window:
+                    window_hosts = len(hosts_set)
+                    window_ports = len(ports_set)
+                    window_services = len(services_set)
+                    max_hosts = max(max_hosts, window_hosts)
+                    max_ports = max(max_ports, window_ports)
+                    max_services = max(max_services, window_services)
+                    max_fanout_rate = max(max_fanout_rate, window_hosts / w if w > 0 else 0.0)
+                    scan_by_window[label] = {
+                        "unique_hosts": window_hosts,
+                        "unique_ports": window_ports,
+                        "distinct_services": window_services,
+                        "connection_failure_ratio": round(failures / outcome_total, 4) if outcome_total else None,
+                    }
+                if w in exfil_windows and label not in exfil_by_window:
+                    out_complete = out_count == exfil_rows and out_count > 0
+                    in_complete = in_count == exfil_rows and in_count > 0
+                    out_val = out_sum if out_count else None
+                    in_val = in_sum if in_count else None
+                    ratio = round(out_val / max(in_val, 1.0), 4) if (out_complete and in_complete and out_val is not None and in_val is not None) else None
+                    rate = round(out_val / w, 4) if (out_complete and out_val is not None and w > 0) else None
+                    exfil_by_window[label] = {
+                        "bytes_out": out_val,
+                        "bytes_in": in_val,
+                        "out_in_ratio": ratio,
+                        "outbound_rate_bytes_per_s": rate,
+                        "large_flow_count": large_flows,
+                        "window_seconds": w,
+                        "missing_bytes_out": exfil_rows - out_count,
+                        "missing_bytes_in": exfil_rows - in_count,
+                    }
+
+            idx = end - 1
+            while idx >= 0:
+                row = source_records[idx]
+                epoch = row["epoch"]
+                while window_index < len(all_windows) and epoch < anchor - all_windows[window_index]:
+                    _close_window(all_windows[window_index])
+                    window_index += 1
+                if window_index >= len(all_windows):
+                    break
+                idx -= 1
+                if not row["pure_ack"]:
+                    dst_value = row["dst_ip"]
+                    if dst_value is not None:
+                        hosts_set.add(dst_value)
+                    port_value = row["dst_port"]
+                    if port_value is not None:
+                        ports_set.add(port_value)
+                        services_set.add(SERVICE_PORTS.get(port_value, f"port-{port_value}"))
+                    outcome = row["connection_outcome"]
+                    if outcome is not None:
+                        outcome_total += 1
+                        if str(outcome).lower() in OUTCOME_FAILURES:
+                            failures += 1
+                exfil_rows += 1
+                bytes_out_value = row["bytes_out"]
                 if bytes_out_value is not None:
                     float_out = float(bytes_out_value)
                     out_count += 1
-                    out_sum_raw += float_out
+                    out_sum += float_out
                     if float_out >= 100000:
                         large_flows += 1
-                bytes_in_value = row.get("bytes_in")
+                bytes_in_value = row["bytes_in"]
                 if bytes_in_value is not None:
                     in_count += 1
-                    in_sum_raw += float(bytes_in_value)
-            out_complete = out_count == len(rows) and out_count > 0
-            in_complete = in_count == len(rows) and in_count > 0
-            out_sum = out_sum_raw if out_count else None
-            in_sum = in_sum_raw if in_count else None
-            ratio = round(out_sum / max(in_sum, 1.0), 4) if (out_complete and in_complete and out_sum is not None and in_sum is not None) else None
-            rate = round(out_sum / window, 4) if (out_complete and out_sum is not None and window > 0) else None
-            entry = {
-                "bytes_out": out_sum,
-                "bytes_in": in_sum,
-                "out_in_ratio": ratio,
-                "outbound_rate_bytes_per_s": rate,
-                "large_flow_count": large_flows,
-                "window_seconds": window,
-                "missing_bytes_out": len(rows) - out_count,
-                "missing_bytes_in": len(rows) - in_count,
-            }
-            exfil_by_window[label] = entry
+                    in_sum += float(bytes_in_value)
+            while window_index < len(all_windows):
+                _close_window(all_windows[window_index])
+                window_index += 1
+        else:
+            for w in scan_windows:
+                scan_by_window[_window_label(w)] = _empty_scan_entry()
+            for w in exfil_windows:
+                exfil_by_window[_window_label(w)] = _empty_exfil_entry(w)
+
+        chosen_exfil: dict[str, Any] = {}
+        for window in exfil_windows:
             if int(window) == 300:
-                chosen_exfil = entry
-        if not chosen_exfil and self.config.exfil_windows:
-            largest = max(self.config.exfil_windows)
-            label = f"{int(largest) if float(largest).is_integer() else largest}s"
-            chosen_exfil = exfil_by_window.get(label, {})
+                chosen_exfil = exfil_by_window.get(_window_label(window), {})
+        if not chosen_exfil and exfil_windows:
+            largest = max(exfil_windows)
+            chosen_exfil = exfil_by_window.get(_window_label(largest), {})
 
         event_bytes_out = event.get("bytes_out")
         event_bytes_in = event.get("bytes_in")
@@ -1086,6 +1228,9 @@ class RollingFeatures:
             (tuple(row) for row in payload.get("events", [])),
             maxlen=global_max,
         )
+        # Restored instances scan from the exact bounded event log.
+        features._reset_global_cache()
+        features._global_chronological = False
         for item in payload.get("by_pair", []):
             key = tuple(item.get("key") or [])
             features.by_pair[key] = {

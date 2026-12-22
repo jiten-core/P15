@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ChevronDown, ChevronRight, Code2, Copy, Download, Eye, EyeOff, GitCommitHorizontal, ListTree, Shield, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, Code2, Copy, Download, Eye, EyeOff, GitCommitHorizontal, ListTree, Shield, Trash2, X } from 'lucide-react'
 import { api, buildFullAlertRecord, fmtDuration, fmtHostPort, severityColor, shortTime } from '../api'
 import type { AlertItem, AllowlistRule, IncidentsResponse } from '../types'
 
@@ -8,6 +8,7 @@ interface Props {
   multiSensorOnly: boolean
   timeWindow: string
   search: string
+  onClearSearch: () => void
   onTriage: (alertId: string, label: string, note: string) => Promise<void>
   onMutePattern: (kind: 'cidr' | 'domain' | 'port' | 'ja4', value: string, threatClass?: string | null) => Promise<void>
   onFollowFlow: (flowKey: string) => void
@@ -49,6 +50,7 @@ export function AlertsTab({
   multiSensorOnly,
   timeWindow,
   search,
+  onClearSearch,
   onTriage,
   onMutePattern,
   onFollowFlow,
@@ -191,6 +193,43 @@ export function AlertsTab({
           </div>
         </div>
 
+        {(search || severityFilter || multiSensorOnly || timeWindow !== 'all') && (
+          <div className="mb-2.5 flex flex-wrap items-center gap-1.5 text-[10.5px] mono" aria-label="Active alert filters">
+            <span style={{ color: 'var(--text-3)' }}>Active filters:</span>
+            {search && (
+              <span
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded"
+                style={{ background: 'var(--surface-2)', border: '1px solid var(--border-strong)', color: 'var(--text)' }}
+              >
+                search: <strong>{search}</strong>
+                <button
+                  onClick={onClearSearch}
+                  aria-label="Clear search filter"
+                  className="ml-1 inline-flex items-center gap-0.5 px-1 rounded cursor-pointer"
+                  style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                >
+                  <X size={9} /> Clear
+                </button>
+              </span>
+            )}
+            {severityFilter && (
+              <span className="px-2 py-0.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
+                severity: {severityFilter}
+              </span>
+            )}
+            {multiSensorOnly && (
+              <span className="px-2 py-0.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
+                multi-sensor only
+              </span>
+            )}
+            {timeWindow !== 'all' && (
+              <span className="px-2 py-0.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
+                window: {timeWindow}
+              </span>
+            )}
+          </div>
+        )}
+
         {/* Audited Allowlist Drawer */}
         {allowlistOpen && (
           <div className="mb-3 p-3 rounded space-y-2" style={{ background: 'var(--surface-2)', border: '1px solid var(--border-strong)' }}>
@@ -278,7 +317,14 @@ export function AlertsTab({
                 )
               })}
               {incidents.length === 0 && (
-                <tr><td colSpan={10} className="py-8 text-center text-[12px]" style={{ color: 'var(--text-3)' }}>No incidents in this tab match current filters.</td></tr>
+                <tr><td colSpan={10} className="py-8 text-center text-[12px]" style={{ color: 'var(--text-3)' }}>
+                  No incidents in this tab match current filters.
+                  {search && (
+                    <button onClick={onClearSearch} className="dg-btn ml-2 px-2 py-0.5 text-[11px] cursor-pointer">
+                      Clear search "{search}"
+                    </button>
+                  )}
+                </td></tr>
               )}
             </tbody>
           </table>
@@ -368,6 +414,8 @@ export function AlertsTab({
                     ['severity', selected.highest_severity || selected.severity],
                     ['confidence', `${Number(selected.confidence).toFixed(3)} (${selected.confidence_semantics || 'heuristic'})`],
                     ['detector / model', `${selected.detector_id} · ${selected.model_version || 'n/a'}`],
+                    ['explanation', selected.explanation || '—'],
+                    ['missing_fields', (selected.missing_fields || []).length ? (selected.missing_fields || []).join(', ') : 'none'],
                   ]}
                 />
                 <SchemaGroup
@@ -408,7 +456,7 @@ export function AlertsTab({
                 <button
                   key={lbl}
                   onClick={async () => {
-                    await onTriage(selected.id, lbl, note)
+                    await onTriage(selected.incident_id || selected.id, lbl, note)
                     setNote('')
                     reload()
                   }}

@@ -1,4 +1,17 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import { Filter, GitCommitHorizontal, ListOrdered, Search, ShieldCheck, X } from 'lucide-react'
 import { api, fmtHostPort, shortTime } from '../api'
 import type { FlowStreamResponse, PacketRow, TrafficResponse } from '../types'
@@ -38,6 +51,7 @@ export function TrafficTab({ initialFollowFlow, onClearFollowFlow }: Props) {
   const [data, setData] = useState<TrafficResponse | null>(null)
   const [selected, setSelected] = useState<PacketRow | null>(null)
   const [followResp, setFollowResp] = useState<FlowStreamResponse | null>(null)
+  const followRef = useRef<HTMLDivElement | null>(null)
 
   const load = async (q: string, m: 'packets' | 'flows') => {
     const res = await api.traffic(q, m, 200)
@@ -55,6 +69,12 @@ export function TrafficTab({ initialFollowFlow, onClearFollowFlow }: Props) {
     }
   }, [initialFollowFlow])
 
+  useEffect(() => {
+    if (followResp) {
+      followRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }, [followResp])
+
   const openFollow = async (flowKey: string) => {
     const res = await api.followFlow(flowKey)
     setFollowResp(res)
@@ -66,7 +86,15 @@ export function TrafficTab({ initialFollowFlow, onClearFollowFlow }: Props) {
   )
   const filterValid = data?.filter_valid !== false || applied === ''
   const hierarchy = data?.protocol_hierarchy || []
+  const analytics = data?.analytics
   const protoColors = ['#60a5fa', '#a78bfa', '#34d399', '#fbbf24', '#94a3b8', '#f87171']
+  const tooltipStyle = {
+    background: 'var(--surface)',
+    border: '1px solid var(--border-strong)',
+    borderRadius: 6,
+    fontSize: 10.5,
+    color: 'var(--text)',
+  }
 
   const applyChip = (expr: string) => {
     setFilterInput(expr)
@@ -120,6 +148,232 @@ export function TrafficTab({ initialFollowFlow, onClearFollowFlow }: Props) {
                 {h.protocol} {h.pct}%
               </button>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Metadata-Only Trend Charts (TAD §8 Traffic & Captures) */}
+      {analytics && (
+        <div className="dg-card p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-[12.5px] font-semibold">Traffic Trends · Metadata Only</div>
+              <div className="text-[10.5px]" style={{ color: 'var(--text-3)' }}>
+                {analytics.span_seconds.toFixed(1)}s span · {analytics.bucket_seconds}s rate buckets · bounded local history · no payload values
+              </div>
+            </div>
+            <span
+              className="mono text-[9.5px] px-1.5 py-0.5 rounded"
+              style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-3)' }}
+            >
+              payload_decrypted: false
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+            <TrendCard
+              title="Event Rate Trend (ev/s)"
+              subtitle={`${analytics.rate_trend.length} buckets`}
+              hasData={analytics.rate_trend.length > 0}
+              emptyText="No capture events yet."
+            >
+              <ResponsiveContainer width="100%" height={108}>
+                <AreaChart data={analytics.rate_trend} margin={{ top: 6, right: 8, bottom: 0, left: -18 }}>
+                  <CartesianGrid stroke="var(--grid)" vertical={false} />
+                  <XAxis
+                    dataKey="timestamp"
+                    tickFormatter={(v) => shortTime(String(v))}
+                    tick={{ fill: 'var(--text-3)', fontSize: 9 }}
+                    minTickGap={28}
+                    axisLine={{ stroke: 'var(--border)' }}
+                    tickLine={false}
+                  />
+                  <YAxis tick={{ fill: 'var(--text-3)', fontSize: 9 }} axisLine={false} tickLine={false} allowDecimals={false} />
+                  <Tooltip
+                    contentStyle={tooltipStyle}
+                    labelFormatter={(v) => `${shortTime(String(v))} UTC`}
+                    formatter={(value: any) => [Number(value).toLocaleString(), 'ev/s']}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="events_per_second"
+                    name="ev/s"
+                    stroke="var(--chart-line)"
+                    strokeWidth={1.6}
+                    fill="var(--chart-fill)"
+                    isAnimationActive={false}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </TrendCard>
+
+            <TrendCard
+              title="Directional Bytes"
+              subtitle="out vs in · missing stays null"
+              hasData={analytics.rate_trend.length > 0}
+              emptyText="No byte metadata yet."
+            >
+              <ResponsiveContainer width="100%" height={108}>
+                <BarChart data={analytics.rate_trend} margin={{ top: 6, right: 8, bottom: 0, left: -14 }}>
+                  <CartesianGrid stroke="var(--grid)" vertical={false} />
+                  <XAxis
+                    dataKey="timestamp"
+                    tickFormatter={(v) => shortTime(String(v))}
+                    tick={{ fill: 'var(--text-3)', fontSize: 9 }}
+                    minTickGap={28}
+                    axisLine={{ stroke: 'var(--border)' }}
+                    tickLine={false}
+                  />
+                  <YAxis tick={{ fill: 'var(--text-3)', fontSize: 9 }} axisLine={false} tickLine={false} />
+                  <Tooltip
+                    contentStyle={tooltipStyle}
+                    labelFormatter={(v) => `${shortTime(String(v))} UTC`}
+                    formatter={(value: any, name: any) => [
+                      value == null ? 'not observed' : `${Number(value).toLocaleString()} B`,
+                      name === 'bytes_out' ? 'bytes out' : 'bytes in',
+                    ]}
+                  />
+                  <Bar dataKey="bytes_out" fill="var(--chart-line)" isAnimationActive={false} />
+                  <Bar dataKey="bytes_in" fill="var(--text-3)" fillOpacity={0.55} isAnimationActive={false} />
+                </BarChart>
+              </ResponsiveContainer>
+            </TrendCard>
+
+            <TrendCard
+              title="DNS Query Length & Entropy"
+              subtitle={
+                analytics.dns_stats.events > 0
+                  ? `${analytics.dns_stats.events} queries · max len ${analytics.dns_stats.max_query_length ?? '—'} · max ent ${analytics.dns_stats.max_query_entropy ?? '—'}`
+                  : '0 queries'
+              }
+              hasData={analytics.dns_trend.length > 0}
+              emptyText="No DNS query metadata in bounded history."
+            >
+              <ResponsiveContainer width="100%" height={108}>
+                <LineChart data={analytics.dns_trend} margin={{ top: 6, right: 2, bottom: 0, left: -20 }}>
+                  <CartesianGrid stroke="var(--grid)" vertical={false} />
+                  <XAxis
+                    dataKey="timestamp"
+                    tickFormatter={(v) => shortTime(String(v))}
+                    tick={{ fill: 'var(--text-3)', fontSize: 9 }}
+                    minTickGap={28}
+                    axisLine={{ stroke: 'var(--border)' }}
+                    tickLine={false}
+                  />
+                  <YAxis yAxisId="len" tick={{ fill: 'var(--text-3)', fontSize: 9 }} axisLine={false} tickLine={false} />
+                  <YAxis yAxisId="ent" orientation="right" domain={[0, 8]} hide />
+                  <Tooltip contentStyle={tooltipStyle} labelFormatter={(v) => `${shortTime(String(v))} UTC`} />
+                  <Line
+                    yAxisId="len"
+                    type="monotone"
+                    dataKey="query_length"
+                    name="query length"
+                    stroke="var(--chart-line)"
+                    strokeWidth={1.5}
+                    dot={{ r: 1.5 }}
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    yAxisId="ent"
+                    type="monotone"
+                    dataKey="query_entropy"
+                    name="char entropy"
+                    stroke="var(--high)"
+                    strokeWidth={1.5}
+                    strokeDasharray="3 2"
+                    dot={{ r: 1.5 }}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </TrendCard>
+
+            <TrendCard
+              title="Scan Fan-Out"
+              subtitle={`peak ${analytics.fanout_stats.max_unique_hosts} hosts · ${analytics.fanout_stats.max_unique_ports} ports`}
+              hasData={analytics.fanout.length > 0}
+              emptyText="No source fan-out metadata yet."
+            >
+              <ResponsiveContainer width="100%" height={108}>
+                <LineChart data={analytics.fanout} margin={{ top: 6, right: 8, bottom: 0, left: -20 }}>
+                  <CartesianGrid stroke="var(--grid)" vertical={false} />
+                  <XAxis
+                    dataKey="timestamp"
+                    tickFormatter={(v) => shortTime(String(v))}
+                    tick={{ fill: 'var(--text-3)', fontSize: 9 }}
+                    minTickGap={28}
+                    axisLine={{ stroke: 'var(--border)' }}
+                    tickLine={false}
+                  />
+                  <YAxis tick={{ fill: 'var(--text-3)', fontSize: 9 }} axisLine={false} tickLine={false} allowDecimals={false} />
+                  <Tooltip contentStyle={tooltipStyle} labelFormatter={(v) => `${shortTime(String(v))} UTC`} />
+                  <Line
+                    type="monotone"
+                    dataKey="unique_hosts"
+                    name="unique hosts"
+                    stroke="var(--chart-line)"
+                    strokeWidth={1.5}
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="unique_ports"
+                    name="unique ports"
+                    stroke="var(--high)"
+                    strokeWidth={1.5}
+                    strokeDasharray="3 2"
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </TrendCard>
+
+            <TrendCard
+              title="Beacon Interval Regularity"
+              subtitle="pairwise mean gap (s) & CV · ≥3 events"
+              hasData={analytics.beacon_intervals.length > 0}
+              emptyText="Need repeated source→destination timings (≥3 events) for interval regularity."
+            >
+              <ResponsiveContainer width="100%" height={108}>
+                <LineChart data={analytics.beacon_intervals} margin={{ top: 6, right: 2, bottom: 0, left: -20 }}>
+                  <CartesianGrid stroke="var(--grid)" vertical={false} />
+                  <XAxis
+                    dataKey="timestamp"
+                    tickFormatter={(v) => shortTime(String(v))}
+                    tick={{ fill: 'var(--text-3)', fontSize: 9 }}
+                    minTickGap={28}
+                    axisLine={{ stroke: 'var(--border)' }}
+                    tickLine={false}
+                  />
+                  <YAxis yAxisId="gap" tick={{ fill: 'var(--text-3)', fontSize: 9 }} axisLine={false} tickLine={false} />
+                  <YAxis yAxisId="cv" orientation="right" domain={[0, 'auto']} hide />
+                  <Tooltip contentStyle={tooltipStyle} labelFormatter={(v) => `${shortTime(String(v))} UTC`} />
+                  <Line
+                    yAxisId="gap"
+                    type="monotone"
+                    dataKey="interarrival_mean_s"
+                    name="mean gap (s)"
+                    stroke="var(--chart-line)"
+                    strokeWidth={1.5}
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    yAxisId="cv"
+                    type="monotone"
+                    dataKey="interarrival_cv"
+                    name="interval CV"
+                    stroke="var(--high)"
+                    strokeWidth={1.5}
+                    strokeDasharray="3 2"
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </TrendCard>
           </div>
         </div>
       )}
@@ -428,13 +682,18 @@ export function TrafficTab({ initialFollowFlow, onClearFollowFlow }: Props) {
 
       {/* Follow Flow Metadata Stream Panel */}
       {followResp && (
-        <div className="dg-card p-3.5 space-y-2">
+        <div ref={followRef} className="dg-card p-3.5 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="text-[13px] font-semibold mono">Follow Flow: {followResp.flow_key}</div>
               <div className="text-[11px] mono" style={{ color: 'var(--text-3)' }}>
                 {followResp.packet_count} events · Out {followResp.total_bytes_out.toLocaleString()} B · In {followResp.total_bytes_in.toLocaleString()} B · 0 payload bytes stored
               </div>
+              {followResp.packet_count === 0 && (
+                <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-3)' }}>
+                  No packets for this flow remain in the bounded live capture history.
+                </div>
+              )}
             </div>
             <button
               onClick={() => {
@@ -484,6 +743,36 @@ export function TrafficTab({ initialFollowFlow, onClearFollowFlow }: Props) {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function TrendCard({
+  title,
+  subtitle,
+  hasData,
+  emptyText,
+  children,
+}: {
+  title: string
+  subtitle: string
+  hasData: boolean
+  emptyText: string
+  children: ReactNode
+}) {
+  return (
+    <div className="rounded p-2" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+      <div className="flex items-baseline justify-between gap-2 mb-1">
+        <div className="text-[11px] font-medium whitespace-nowrap">{title}</div>
+        <div className="mono text-[9px] truncate" style={{ color: 'var(--text-3)' }} title={subtitle}>{subtitle}</div>
+      </div>
+      {hasData ? (
+        children
+      ) : (
+        <div className="h-[108px] flex items-center justify-center text-center px-3 text-[10.5px]" style={{ color: 'var(--text-3)' }}>
+          {emptyText}
         </div>
       )}
     </div>

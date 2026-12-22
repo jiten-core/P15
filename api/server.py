@@ -52,7 +52,7 @@ class SourceSelectRequest(BaseModel):
 
 
 class ReplayControlRequest(BaseModel):
-    action: str = Field(..., pattern="^(play|pause|reset|step|finish|load_latest_spool)$")
+    action: str = Field(..., pattern="^(play|pause|reset|step|finish|load_latest_spool|set_speed)$")
     step_size: int = Field(default=8, ge=1, le=500)
 
 
@@ -321,11 +321,16 @@ def create_app() -> FastAPI:
     ) -> StreamingResponse:
         async def event_gen():
             while True:
-                app.state.dg.tick_if_running()
-                payload = app.state.dg.get_overview(
-                    time_window=time_window,
-                    multi_sensor_only=multi_sensor_only,
-                )
+                def _tick_and_overview() -> dict[str, Any]:
+                    app.state.dg.tick_if_running()
+                    return app.state.dg.get_overview(
+                        time_window=time_window,
+                        multi_sensor_only=multi_sensor_only,
+                    )
+
+                # Keep the asyncio loop free for health/alerts/traffic while the
+                # overview is assembled (SSE latency must not stall other routes).
+                payload = await asyncio.to_thread(_tick_and_overview)
                 yield f"data: {json.dumps(payload, default=str)}\n\n"
                 await asyncio.sleep(0.5)
 

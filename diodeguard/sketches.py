@@ -34,6 +34,7 @@ class LinearCountingSketch:
             raise ValueError("sketch bits must be >= 64")
         self.bits = int(bits)
         self._bytes = bytearray((self.bits + 7) // 8)
+        self._occupied = 0
         self.added = 0
 
     def add(self, value: object) -> None:
@@ -42,6 +43,7 @@ class LinearCountingSketch:
         mask = 1 << (index & 7)
         if not self._bytes[byte_index] & mask:
             self._bytes[byte_index] |= mask
+            self._occupied += 1
         self.added += 1
 
     def update_many(self, values) -> None:
@@ -50,7 +52,7 @@ class LinearCountingSketch:
 
     @property
     def occupied_bits(self) -> int:
-        return sum(int(byte).bit_count() for byte in self._bytes)
+        return self._occupied
 
     @property
     def zero_bits(self) -> int:
@@ -65,6 +67,7 @@ class LinearCountingSketch:
 
     def clear(self) -> None:
         self._bytes = bytearray((self.bits + 7) // 8)
+        self._occupied = 0
         self.added = 0
 
     def memory_bytes(self) -> int:

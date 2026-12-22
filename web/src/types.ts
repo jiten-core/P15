@@ -71,6 +71,7 @@ export interface AlertItem {
   deduplication_status?: string
   deduplication_key?: string
   explanation?: string
+  missing_fields?: string[]
   evidence_features?: Record<string, unknown>
   metadata_only: boolean
   payload_decrypted: boolean
@@ -124,6 +125,7 @@ export interface OverviewResponse {
     truncated: boolean
     adapter_format: string
     fixture_error: string | null
+    tick_events?: number
   }
   sensors: SensorStatus[]
   kpis: {
@@ -222,6 +224,56 @@ export interface ConversationItem {
   alerts: number
 }
 
+export interface TrafficRatePoint {
+  timestamp: string
+  epoch: number
+  events: number
+  events_per_second: number
+  bytes_out: number | null
+  bytes_in: number | null
+}
+
+export interface TrafficDnsPoint {
+  timestamp: string | null
+  flow_id: string | null
+  query_length: number
+  query_entropy: number | null
+}
+
+export interface TrafficFanoutPoint {
+  timestamp: string
+  src_ip: string
+  unique_hosts: number
+  unique_ports: number
+}
+
+export interface TrafficBeaconPoint {
+  timestamp: string
+  pair: string
+  interarrival_mean_s: number
+  interarrival_cv: number
+}
+
+export interface TrafficAnalytics {
+  note: string
+  max_points: number
+  span_seconds: number
+  bucket_seconds: number
+  rate_trend: TrafficRatePoint[]
+  dns_trend: TrafficDnsPoint[]
+  dns_stats: {
+    events: number
+    max_query_length: number | null
+    max_query_entropy: number | null
+  }
+  fanout: TrafficFanoutPoint[]
+  fanout_stats: {
+    max_unique_hosts: number
+    max_unique_ports: number
+  }
+  beacon_intervals: TrafficBeaconPoint[]
+}
+
 export interface TrafficResponse {
   mode?: 'packets' | 'flows' | string
   format_label: string
@@ -235,6 +287,7 @@ export interface TrafficResponse {
   top_conversations?: ConversationItem[]
   summary: Record<string, unknown>
   top_destinations: Record<string, unknown>[]
+  analytics?: TrafficAnalytics
   packets: PacketRow[]
   metadata_only: boolean
   payload_decrypted: boolean

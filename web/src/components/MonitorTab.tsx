@@ -88,7 +88,7 @@ export function MonitorTab({ data, onTriage, onMutePattern, onFollowFlow, onCopy
     if (!inc) return
     setTriageBusy(true)
     try {
-      await onTriage(inc.id, label)
+      await onTriage(inc.incident_id || inc.id, label)
     } finally {
       setTriageBusy(false)
     }

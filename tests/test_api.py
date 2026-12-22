@@ -87,10 +87,31 @@ def test_triage_persists_locally_without_network_action(tmp_path: Path) -> None:
     assert matched and matched[0]["triage_status"] == "acknowledged"
 
 
+def test_triage_accepts_stable_incident_id(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    body = client.get("/api/incidents", params={"tab": "all"}).json()
+    if not body["incidents"]:
+        return
+    inc = body["incidents"][0]
+    r = client.post(
+        "/api/triage",
+        json={"alert_id": inc["incident_id"], "label": "escalated", "note": "incident id test"},
+    )
+    assert r.status_code == 200
+    assert r.json()["network_action_taken"] is False
+    after = client.get("/api/incidents", params={"tab": "escalated"}).json()
+    assert any(i["incident_id"] == inc["incident_id"] for i in after["incidents"])
+
+
 def test_replay_control_and_ml_endpoints(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     assert client.post("/api/replay/control", json={"action": "reset"}).json()["index"] == 0
     assert client.post("/api/replay/control", json={"action": "step", "step_size": 10}).json()["index"] == 10
+    speed = client.post("/api/replay/control", json={"action": "set_speed", "step_size": 16}).json()
+    assert speed["ok"] is True
+    assert speed["tick_events"] == 16
+    assert client.get("/api/overview").json()["replay"]["tick_events"] == 16
+    assert client.post("/api/replay/control", json={"action": "set_speed", "step_size": 8}).json()["tick_events"] == 8
     assert client.post("/api/replay/control", json={"action": "finish"}).json()["finished"] is True
 
     ml = client.get("/api/ml").json()
@@ -186,6 +207,19 @@ def test_traffic_flows_packets_validation_and_follow_flow(tmp_path: Path) -> Non
     assert ff_body["payload_bytes_stored"] == 0
     assert ff_body["packet_count"] >= 1
     assert isinstance(ff_body["packet_sizes"], list)
+
+    # Metadata-only trend analytics for TAD §8 traffic views
+    analytics = pkts["analytics"]
+    assert analytics["note"]
+    assert isinstance(analytics["rate_trend"], list)
+    assert isinstance(analytics["dns_trend"], list)
+    assert isinstance(analytics["fanout"], list)
+    assert isinstance(analytics["beacon_intervals"], list)
+    assert analytics["dns_stats"]["events"] >= 1
+    for series in ("rate_trend", "dns_trend", "fanout", "beacon_intervals"):
+        for point in analytics[series]:
+            for forbidden in ("payload", "raw_payload", "raw_bytes", "hex_dump"):
+                assert forbidden not in point
 
 
 def test_storage_layout_lists_local_folders_and_zero_payloads(tmp_path: Path) -> None:

@@ -172,6 +172,26 @@ export function App() {
         </div>
       </header>
 
+      {overview && overview.source.mode !== 'LIVE NETWORK' && (
+        <div
+          className="px-3 py-1.5 text-[10.5px] flex flex-wrap items-center gap-x-2 gap-y-0.5"
+          style={{ background: 'var(--surface-2)', borderBottom: '1px solid var(--border-strong)', color: 'var(--text-2)' }}
+          role="note"
+          aria-label="Non-live source disclosure"
+        >
+          <span className="mono uppercase tracking-wider text-[9.5px] px-1.5 py-0.5 rounded" style={{ background: 'var(--surface)', border: '1px solid var(--border-strong)', color: 'var(--high)' }}>
+            Not live production
+          </span>
+          <span>
+            <strong>{overview.source.id === 'upload' ? 'Uploaded capture metadata' : overview.source.mode === 'LAB CORPUS' ? 'Lab corpus replay' : 'Demo / local replay'}:</strong>{' '}
+            {overview.source.label} ({overview.source.filename}) — local test data, not a live production network.
+          </span>
+          <span style={{ color: 'var(--text-3)' }}>
+            Demo traffic, uploaded capture metadata, and ML simulation results are local artifacts · no production-accuracy claim.
+          </span>
+        </div>
+      )}
+
       <div className="flex-1 flex min-h-0">
         {/* Compact Sidebar */}
         <aside
@@ -269,9 +289,32 @@ export function App() {
                 {advOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />} Advanced ({overview?.replay.index ?? 0}/{overview?.replay.total_events ?? 0})
               </button>
               {advOpen && (
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button onClick={async () => { await api.replayControl('step', 10); setOverview(await api.overview(timeWindow, multiSensorOnly)) }} className="dg-btn py-1 text-[10.5px] cursor-pointer">Step +10</button>
-                  <button onClick={async () => { await api.replayControl('finish'); setOverview(await api.overview(timeWindow, multiSensorOnly)) }} className="dg-btn py-1 text-[10.5px] cursor-pointer">Finish</button>
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button onClick={async () => { await api.replayControl('step', 10); setOverview(await api.overview(timeWindow, multiSensorOnly)) }} className="dg-btn py-1 text-[10.5px] cursor-pointer">Step +10</button>
+                    <button onClick={async () => { await api.replayControl('finish'); setOverview(await api.overview(timeWindow, multiSensorOnly)) }} className="dg-btn py-1 text-[10.5px] cursor-pointer">Finish</button>
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider px-1 mb-1" style={{ color: 'var(--text-3)' }}>Speed · Events/tick</div>
+                    <div className="flex gap-1">
+                      {[1, 4, 8, 16, 32].map((n) => {
+                        const active = (overview?.replay.tick_events ?? 8) === n
+                        return (
+                          <button
+                            key={n}
+                            onClick={async () => {
+                              await api.replayControl('set_speed', n)
+                              setOverview(await api.overview(timeWindow, multiSensorOnly))
+                              flash(`Replay speed: ${n} events/tick`)
+                            }}
+                            className={active ? 'dg-btn-primary flex-1 py-0.5 text-[10px] mono cursor-pointer' : 'dg-btn flex-1 py-0.5 text-[10px] mono cursor-pointer'}
+                          >
+                            {n}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -359,6 +402,7 @@ export function App() {
                 multiSensorOnly={multiSensorOnly}
                 timeWindow={timeWindow}
                 search={search}
+                onClearSearch={() => setSearch('')}
                 onTriage={handleTriage}
                 onMutePattern={handleMutePattern}
                 onFollowFlow={handleFollowFlow}

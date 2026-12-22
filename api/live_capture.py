@@ -20,18 +20,32 @@ from diodeguard.alerts import JSONLAlertSink
 from diodeguard.pipeline import PipelineConfig, StreamPipeline
 
 
-def find_tshark() -> str | None:
-    found = shutil.which("tshark")
-    if found:
-        return found
-    for candidate in (
-        Path(r"D:\Wireshark\tshark.exe"),
-        Path(r"C:\Program Files\Wireshark\tshark.exe"),
-        Path(r"C:\Program Files (x86)\Wireshark\tshark.exe"),
+_TSHARK_CACHE: tuple[float, str | None] | None = None
+_TSHARK_CACHE_TTL_S = 30.0
+
+
+def find_tshark(*, refresh: bool = False) -> str | None:
+    """Locate tshark without repeating PATH filesystem probes on every API tick."""
+    global _TSHARK_CACHE
+    now = time.monotonic()
+    if (
+        not refresh
+        and _TSHARK_CACHE is not None
+        and (now - _TSHARK_CACHE[0]) < _TSHARK_CACHE_TTL_S
     ):
-        if candidate.is_file():
-            return str(candidate)
-    return None
+        return _TSHARK_CACHE[1]
+    found = shutil.which("tshark")
+    if not found:
+        for candidate in (
+            Path(r"D:\Wireshark\tshark.exe"),
+            Path(r"C:\Program Files\Wireshark\tshark.exe"),
+            Path(r"C:\Program Files (x86)\Wireshark\tshark.exe"),
+        ):
+            if candidate.is_file():
+                found = str(candidate)
+                break
+    _TSHARK_CACHE = (now, found)
+    return found
 
 
 def _get_up_adapter_names() -> list[str]:
@@ -316,6 +330,15 @@ class LiveCaptureStream:
                 ev["epoch"] = ep
                 self.history.append(ev)
                 for a in emitted:
+                    # Keep 5-tuple / DNS / TLS metadata on the alert itself so
+                    # evidence drill-down stays correct after the bounded packet
+                    # history deque rolls over. Metadata only, no payload.
+                    for meta_key in (
+                        "src_port", "dst_port", "protocol", "query_name",
+                        "record_type", "tls_sni", "tls_version",
+                    ):
+                        if a.get(meta_key) is None and ev.get(meta_key) is not None:
+                            a[meta_key] = ev[meta_key]
                     self.alerts.append(a)
                     try:
                         if self._alert_sink is None:

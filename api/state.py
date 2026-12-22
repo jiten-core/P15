@@ -12,6 +12,7 @@ from collections import Counter
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -254,6 +255,170 @@ def _match_filter_expr(row: dict[str, Any], expr: str) -> bool:
         if all(_match_clause(row, cl) for cl in and_clauses):
             return True
     return False
+
+
+def _shannon_entropy(text: str) -> float:
+    if not text:
+        return 0.0
+    counts = Counter(text)
+    total = float(len(text))
+    return round(-sum((c / total) * math.log2(c / total) for c in counts.values()), 4)
+
+
+def _sample_points(points: list[dict[str, Any]], max_points: int = 60) -> list[dict[str, Any]]:
+    if len(points) <= max_points:
+        return points
+    stride = len(points) / float(max_points)
+    return [points[min(len(points) - 1, int(i * stride))] for i in range(max_points)]
+
+
+def _build_traffic_analytics(history: list[dict[str, Any]], *, max_points: int = 60) -> dict[str, Any]:
+    """Metadata-only trend series computed from the bounded local capture history.
+
+    Missing directional/query values stay ``None`` — never silently coerced to zero.
+    """
+    epochs: list[float] = []
+    for row in history:
+        ep = row.get("epoch")
+        if ep is None:
+            ep = parse_alert_epoch(row.get("timestamp"))
+        if ep is not None:
+            epochs.append(float(ep))
+    span_seconds = round(max(epochs) - min(epochs), 3) if len(epochs) >= 2 else 0.0
+    bucket_s = max(1.0, round(span_seconds / 40.0, 2)) if span_seconds > 0 else 5.0
+
+    buckets: dict[float, dict[str, Any]] = {}
+    for row in history:
+        ep = row.get("epoch")
+        if ep is None:
+            ep = parse_alert_epoch(row.get("timestamp"))
+        if ep is None:
+            continue
+        b = float(int(float(ep) // bucket_s) * bucket_s)
+        entry = buckets.setdefault(b, {"events": 0, "bytes_out": None, "bytes_in": None})
+        entry["events"] += 1
+        bo = row.get("bytes_out")
+        if bo is not None:
+            entry["bytes_out"] = float(bo) if entry["bytes_out"] is None else entry["bytes_out"] + float(bo)
+        bi = row.get("bytes_in")
+        if bi is not None:
+            entry["bytes_in"] = float(bi) if entry["bytes_in"] is None else entry["bytes_in"] + float(bi)
+    rate_points = []
+    for b in sorted(buckets):
+        e = buckets[b]
+        rate_points.append({
+            "timestamp": datetime.fromtimestamp(b, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "epoch": b,
+            "events": e["events"],
+            "events_per_second": round(e["events"] / bucket_s, 4),
+            "bytes_out": round(e["bytes_out"], 2) if e["bytes_out"] is not None else None,
+            "bytes_in": round(e["bytes_in"], 2) if e["bytes_in"] is not None else None,
+        })
+    rate_trend = _sample_points(rate_points, max_points)
+
+    dns_all: list[dict[str, Any]] = []
+    for row in history:
+        qn = row.get("query_name")
+        length = row.get("dns_query_length")
+        entropy = row.get("dns_query_entropy")
+        if length is None and isinstance(qn, str) and qn:
+            length = len(qn)
+        if entropy is None and isinstance(qn, str) and qn:
+            entropy = _shannon_entropy(qn)
+        if length is None:
+            continue
+        dns_all.append({
+            "timestamp": row.get("timestamp"),
+            "flow_id": row.get("flow_id"),
+            "query_length": float(length),
+            "query_entropy": float(entropy) if entropy is not None else None,
+        })
+    dns_trend = _sample_points(dns_all, max_points)
+
+    fanout_all: list[dict[str, Any]] = []
+    seen_hosts: dict[str, set[str]] = {}
+    seen_ports: dict[str, set[Any]] = {}
+    max_hosts = 0
+    max_ports = 0
+    for row in history:
+        src = row.get("src_ip")
+        if not src:
+            continue
+        hosts = seen_hosts.setdefault(src, set())
+        ports = seen_ports.setdefault(src, set())
+        dst = row.get("dst_ip")
+        if dst:
+            hosts.add(str(dst))
+        dport = row.get("dst_port")
+        if dport is not None:
+            ports.add(dport)
+        hcount = len(hosts)
+        pcount = len(ports)
+        max_hosts = max(max_hosts, hcount)
+        max_ports = max(max_ports, pcount)
+        fanout_all.append({
+            "timestamp": row.get("timestamp"),
+            "src_ip": src,
+            "unique_hosts": hcount,
+            "unique_ports": pcount,
+        })
+    fanout = _sample_points(fanout_all, max_points)
+
+    beacon_all: list[dict[str, Any]] = []
+    pair_state: dict[tuple[str, str], dict[str, float]] = {}
+    for row in history:
+        src = row.get("src_ip")
+        dst = row.get("dst_ip")
+        if not src or not dst:
+            continue
+        ep = row.get("epoch")
+        if ep is None:
+            ep = parse_alert_epoch(row.get("timestamp"))
+        if ep is None:
+            continue
+        key = (str(src), str(dst))
+        st = pair_state.get(key)
+        if st is None:
+            pair_state[key] = {"last": float(ep), "n": 0.0, "mean": 0.0, "m2": 0.0}
+            continue
+        gap = float(ep) - st["last"]
+        st["last"] = float(ep)
+        if gap <= 0:
+            continue
+        st["n"] += 1.0
+        delta = gap - st["mean"]
+        st["mean"] += delta / st["n"]
+        st["m2"] += delta * (gap - st["mean"])
+        n = int(st["n"])
+        if n >= 2 and st["mean"] > 0:
+            variance = st["m2"] / float(n - 1)
+            cv = math.sqrt(max(variance, 0.0)) / st["mean"]
+            beacon_all.append({
+                "timestamp": row.get("timestamp"),
+                "pair": f"{src}->{dst}",
+                "interarrival_mean_s": round(st["mean"], 3),
+                "interarrival_cv": round(cv, 3),
+            })
+    beacon_intervals = _sample_points(beacon_all, max_points)
+
+    return {
+        "note": "Computed from bounded local capture history; metadata only, no payload values.",
+        "max_points": max_points,
+        "span_seconds": span_seconds,
+        "bucket_seconds": bucket_s,
+        "rate_trend": rate_trend,
+        "dns_trend": dns_trend,
+        "dns_stats": {
+            "events": len(dns_all),
+            "max_query_length": max((p["query_length"] for p in dns_all), default=None),
+            "max_query_entropy": max(
+                (p["query_entropy"] for p in dns_all if p["query_entropy"] is not None), default=None
+            ),
+        },
+        "fanout": fanout,
+        "fanout_stats": {"max_unique_hosts": max_hosts, "max_unique_ports": max_ports},
+        "beacon_intervals": beacon_intervals,
+    }
 
 
 def _row_tag(row: dict[str, Any]) -> str:
@@ -669,6 +834,7 @@ class DiodeGuardAPIState:
                     "total_events": self.live.total_packets,
                     "finished": False,
                     "alerts": len(self.live.alerts),
+                    "tick_events": self.tick_events,
                 }
             if act == "load_latest_spool":
                 self.select_source("live_spool")
@@ -682,6 +848,8 @@ class DiodeGuardAPIState:
                 self.running = False
                 self.controller.reset()
                 self._ml_cache = None
+            elif act == "set_speed":
+                self.tick_events = max(1, min(int(step_size), 500))
             elif act == "step":
                 self.running = False
                 self.controller.step(max(1, min(int(step_size), 500)))
@@ -699,6 +867,7 @@ class DiodeGuardAPIState:
                 "total_events": self.controller.total_events,
                 "finished": self.controller.finished,
                 "alerts": len(self.controller.alerts),
+                "tick_events": self.tick_events,
             }
 
     def tick_if_running(self) -> bool:
@@ -748,19 +917,19 @@ class DiodeGuardAPIState:
             a_out["multi_sensor_confirmed"] = int(a.get("tool_agreement_count") or 1) >= 2
             a_out["mitre_attack"] = a.get("mitre_attack") or MITRE_ATTACK.get(tclass, "n/a")
             a_out["short_class"] = _short_class(tclass)
-            a_out["src_port"] = h.get("src_port")
-            a_out["dst_port"] = h.get("dst_port")
+            a_out["src_port"] = a.get("src_port") if a.get("src_port") is not None else h.get("src_port")
+            a_out["dst_port"] = a.get("dst_port") if a.get("dst_port") is not None else h.get("dst_port")
             a_out["flow_key"] = format_flow_key({
                 "src_ip": a.get("src_ip"),
                 "dst_ip": a.get("dst_ip"),
-                "src_port": h.get("src_port"),
-                "dst_port": h.get("dst_port"),
-                "protocol": h.get("protocol") or ev.get("protocol") or "TCP",
+                "src_port": a_out["src_port"],
+                "dst_port": a_out["dst_port"],
+                "protocol": h.get("protocol") or a.get("protocol") or ev.get("protocol") or "TCP",
             })
             a_out["tls_fingerprint"] = h.get("tls_fingerprint") or ev.get("tls_fingerprint")
             a_out["tls_ja4"] = h.get("tls_ja4") or ev.get("tls_ja4")
             a_out["tls_ja3s"] = h.get("tls_ja3s") or ev.get("tls_ja3s")
-            a_out["query_name"] = h.get("query_name") or ev.get("query_name")
+            a_out["query_name"] = h.get("query_name") or a.get("query_name") or ev.get("query_name")
             a_out["repeat_count"] = int(a.get("repeat_count") or 1)
             # Check scoped audited rule match (allows threat_class-scoped mute patterns).
             matched_r, reason_r, rule_id = self._match_audited_rule(a_out, rules)
@@ -965,6 +1134,7 @@ class DiodeGuardAPIState:
                     "truncated": False,
                     "adapter_format": f"Live ({self.live.interface_name or 'auto'})",
                     "fixture_error": self.live.error,
+                    "tick_events": self.tick_events,
                 }
             else:
                 ctrl = self.controller
@@ -990,6 +1160,7 @@ class DiodeGuardAPIState:
                     "truncated": ctrl.truncated,
                     "adapter_format": format_display_name(ctrl.adapter_format),
                     "fixture_error": ctrl.fixture_error,
+                    "tick_events": self.tick_events,
                 }
 
             alerts_payload = self.get_alerts(time_window=time_window, multi_sensor_only=multi_sensor_only)
@@ -1215,6 +1386,7 @@ class DiodeGuardAPIState:
 
             summary = entity_summary(history)
             top_dsts = top_destinations(history, limit=8)
+            analytics = _build_traffic_analytics(history)
             return _strip_payload_fields({
                 "mode": mode_l,
                 "format_label": fmt_clean,
@@ -1228,6 +1400,7 @@ class DiodeGuardAPIState:
                 "top_conversations": top_conversations,
                 "summary": summary,
                 "top_destinations": top_dsts,
+                "analytics": analytics,
                 "packets": list(reversed(rows)),
                 "metadata_only": True,
                 "payload_decrypted": False,
