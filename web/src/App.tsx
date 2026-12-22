@@ -393,7 +393,7 @@ export function App() {
           </select>
 
           <span
-            className="hidden lg:inline-block mono text-[9.5px] px-2 py-1 rounded uppercase tracking-wider"
+            className="hidden xl:inline-block mono text-[9.5px] px-2 py-1 rounded uppercase tracking-wider"
             style={{ background: 'var(--surface-2)', color: 'var(--text-3)' }}
           >
             PASSIVE · NO DECRYPT · READ-ONLY

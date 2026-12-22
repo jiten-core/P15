@@ -27,7 +27,7 @@ This document maps the exact problem statement (*"AI-Based Detection of Cyber Th
 
 - **Adapters (`diodeguard/adapters/`):** JSONL, PCAP/pcapng (including Windows Npcap `DLT_NULL` loopback, JA3/JA4/JA3S, QUIC long & short headers), NetFlow v5/v9, IPFIX, sFlow v5, Zeek TSV/JSON (`conn`/`dns`/`ssl`), and **Suricata `eve.json`** (correlated via `diodeguard/correlator.py`).
 - **Noise reduction (`diodeguard/flow_agg.py`, `alerts.py`, `detectors.py`, `policy.py`):** streaming 5-tuple aggregator, pure-ACK filtering, single-source HTTPS DDoS suppression, millisecond beacon guard, Tranco allowlist guard, repeat-count + escalation-only deduplication, and audited reversible `var/state/allowlist.json`.
-- **Real-data validation:** `scripts/validate_data.py --strict` verified on `heavy_labeled.pcap`, `live_wifi.pcapng`, `loopback_lab.pcapng`, and `mawi_2025_slice.pcap` (147,778 real ISP packets → **`107` alerts = `0.072%`** in v2.4.0).
+- **Real-data validation:** `scripts/validate_data.py --strict --profile balanced_live|public_high_noise` verified on `heavy_labeled.pcap` (`170 → 85 → 33`), `live_wifi.pcapng` (`0` FP), live shared Wi-Fi (`89 → 0` actionable), `loopback_lab.pcapng`, and `mawi_2025_slice.pcap` (147,778 real ISP packets; first 10k `10 → 5` under `public_high_noise`).
 
 ## Dashboards & UX
 

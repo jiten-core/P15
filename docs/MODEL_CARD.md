@@ -11,13 +11,13 @@ Built by `scripts/build_real_bundle.py` with a **per-source chronological 70/30 
   - **`1,600`** real **CTU-13 Scenario 10** flows (`800` Rbot ICMP DDoS + `800` Normal university flows)
   - **`1,600`** real **25-family DGA DNS** flows (`real-dga-674k`, sampled from `337,500` DGA + `337,398` legit domains via `scripts/build_real_dga_jsonl.py`)
   - **`1,920`** heavy wire-format PCAP corpus flows (`560` TLS anomaly, `560` exfiltration, `800` same-source benign to prevent cross-source shortcut bias)
-- **Hybrid Math + Intel + ML detectors (`diodeguard/detectors.py` + `diodeguard/intel.py`):**
-  - **DDoS / UDP reflection:** rolling rates, source-IP Shannon entropy, SYN-only ratio, `REFLECTOR_PORTS` amplification
-  - **Port scan:** rolling 10s/60s/300s host/port fan-out
-  - **C2 beaconing:** inter-arrival mean/std/CV + periodicity
-  - **DGA / DNS tunnel:** Shannon entropy + **Tranco Top-100k bigram perplexity & Top-5k allowlist** (`tranco_ngram.json`, skips long tunnel subdomains)
-  - **Encrypted TLS/QUIC:** JA3/JA4/JA3S novelty + timing/size CV + **97 real abuse.ch SSLBL malware JA3 hashes** (`var/intel/ja3_blocklist.json`, metadata-only)
-  - **Data exfiltration:** out/in byte ratio + Welford/EWMA z-scores
+- **Hybrid Math + Intel + ML detectors (`diodeguard/detectors.py` + `diodeguard/intel.py`) with 3 profiles (`standard | balanced_live | public_high_noise`):**
+  - **DDoS / UDP reflection:** rolling rates, source-IP Shannon entropy, SYN-only ratio, `REFLECTOR_PORTS` amplification, QUIC/UDP-443 guard, multicast/discovery skip (`public_high_noise`), warm-up gating (`baseline_learning`)
+  - **Port scan:** rolling 10s/60s/300s host/port fan-out (ignores pure ACKs, TCP non-SYN server replies, UDP `53/123/443 → ephemeral` replies, multicast/discovery)
+  - **C2 beaconing:** inter-arrival mean/std/CV + periodicity (`≥8`/`≥12` intervals, `≥5s`/`≥10s` gap in live profiles, checks `pair_bytes_cv`)
+  - **DGA / DNS tunnel:** Shannon entropy + **Tranco Top-100k bigram perplexity & eTLD+1 CDN allowlist** (`tranco_ngram.json`, skips `.local`/`.arpa` mDNS in live profiles, refuses long tunnel labels)
+  - **Encrypted TLS/QUIC:** JA3/JA4/JA3S novelty + timing/size CV (no novelty-only alerts in live profiles) + **97 real abuse.ch SSLBL malware JA3 hashes** (`var/intel/ja3_blocklist.json`, metadata-only)
+  - **Data exfiltration:** out/in byte ratio (`5 MB`/`25 MB` floors in live profiles) + Welford/EWMA z-scores
 - **Macro summary (`threshold=0.50`, leak-free):** F1 **`0.923`**, PR-AUC **`0.968`**, Precision **`0.930`**, Recall **`0.917`**, FPR **`0.0049`**.
 
 | Threat class | Source | Selected model | Precision | Recall | F1 (@0.5) | PR-AUC | FPR |

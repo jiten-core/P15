@@ -222,7 +222,7 @@ export function MonitorTab({
   return (
     <div className="space-y-5">
       {/* Borderless 4-KPI Stat Strip with thin vertical hairlines */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 py-1" style={{ borderBottom: '1px solid var(--border)' }}>
+      <div className="grid grid-cols-2 lg:grid-cols-4 py-1 min-w-0" style={{ borderBottom: '1px solid var(--border)' }}>
         <StatCell
           label="Throughput"
           value={`${k.throughput_eps.toLocaleString()} ev/s`}
@@ -284,8 +284,8 @@ export function MonitorTab({
       </div>
 
       {/* Row 1: Spacious Live Traffic + Alert Histogram (70%) | Top Actionable Incidents (30%) */}
-      <div className="grid grid-cols-1 lg:grid-cols-[2.25fr_1fr] gap-5">
-        <section className="dg-panel p-4 flex flex-col" style={{ border: '1px solid var(--border)' }}>
+      <div className="grid grid-cols-1 lg:grid-cols-[2.1fr_1fr] gap-5 min-w-0">
+        <section className="dg-panel p-4 flex flex-col min-w-0" style={{ border: '1px solid var(--border)' }}>
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-[13px] font-medium">Traffic &amp; Alert Timeline</h2>
             <div className="flex items-center gap-3 text-[11px]" style={{ color: 'var(--text-3)' }}>
@@ -349,19 +349,19 @@ export function MonitorTab({
           </div>
         </section>
 
-        <section className="dg-panel p-4 flex flex-col" style={{ border: '1px solid var(--border)' }}>
+        <section className="dg-panel p-4 flex flex-col min-w-0" style={{ border: '1px solid var(--border)' }}>
           <div className="flex items-center justify-between mb-2">
             <h2 className="text-[13px] font-medium">Top Actionable Incidents</h2>
             <span className="mono text-[10.5px]" style={{ color: 'var(--text-3)' }}>{feed.length}</span>
           </div>
-          <div className="overflow-auto max-h-[268px] flex-1">
+          <div className="overflow-y-auto overflow-x-auto max-h-[268px] flex-1 pr-1.5">
             <table className="w-full text-[11.5px] border-collapse">
               <thead>
                 <tr className="text-left text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>
                   <th className="py-1.5 pr-2 font-medium">Last</th>
                   <th className="py-1.5 pr-2 font-medium">Incident</th>
                   <th className="py-1.5 pr-2 font-medium" title={SENSOR_TIP}>Sensors</th>
-                  <th className="py-1.5 font-medium text-right">Sev</th>
+                  <th className="py-1.5 pr-1 font-medium text-right">Sev</th>
                 </tr>
               </thead>
               <tbody>
@@ -405,7 +405,7 @@ export function MonitorTab({
                       <td className="py-2 pr-2 mono whitespace-nowrap text-[10.5px]" title={SENSOR_TIP} style={{ color: a.multi_sensor_confirmed ? 'var(--text)' : 'var(--text-3)' }}>
                         {a.sensor_badge}
                       </td>
-                      <td className="py-2 text-right whitespace-nowrap">
+                      <td className="py-2 pr-1 text-right whitespace-nowrap">
                         <span className="inline-flex items-center gap-1 mono text-[10px] uppercase">
                           <span className="w-1.5 h-1.5 rounded-full" style={{ background: severityColor(sev) }} />
                           {sev === 'critical' ? 'CRIT' : sev === 'medium' ? 'MED' : sev.toUpperCase()}
@@ -428,8 +428,8 @@ export function MonitorTab({
       </div>
 
       {/* Row 2: 2 Big Clean Analytical Graphs (Protocol Mix Donut + Alerts by Class Horizontal Bar) */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <section className="dg-panel p-4" style={{ border: '1px solid var(--border)' }}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 min-w-0">
+        <section className="dg-panel p-4 min-w-0" style={{ border: '1px solid var(--border)' }}>
           <div className="flex items-center justify-between mb-2">
             <h2 className="text-[13px] font-medium">Protocol Mix</h2>
             <span className="text-[11px]" style={{ color: 'var(--text-3)' }}>Click slice to filter Traffic</span>
@@ -497,7 +497,7 @@ export function MonitorTab({
           )}
         </section>
 
-        <section className="dg-panel p-4" style={{ border: '1px solid var(--border)' }}>
+        <section className="dg-panel p-4 min-w-0" style={{ border: '1px solid var(--border)' }}>
           <div className="flex items-center justify-between mb-2">
             <h2 className="text-[13px] font-medium">Alerts by Class</h2>
             <span className="text-[11px]" style={{ color: 'var(--text-3)' }}>Click bar to filter Alerts</span>
@@ -750,11 +750,11 @@ function StatCell({
 }) {
   return (
     <div
-      className={`px-4 py-1.5 ${divider ? 'lg:border-l' : ''}`}
+      className={`px-3 xl:px-4 py-1.5 min-w-0 ${divider ? 'lg:border-l' : ''}`}
       style={divider ? { borderColor: 'var(--border)' } : undefined}
     >
       <div className="text-[11px] font-medium" style={{ color: 'var(--text-3)' }}>{label}</div>
-      <div className="text-[21px] font-semibold mono leading-tight mt-0.5 whitespace-nowrap" style={tone ? { color: tone } : undefined}>
+      <div className="text-[18px] xl:text-[21px] font-semibold mono leading-tight mt-0.5 whitespace-nowrap" style={tone ? { color: tone } : undefined}>
         {value}
       </div>
       <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-3)' }}>{sub}</div>
