@@ -527,21 +527,23 @@ export function App() {
                     <RotateCcw size={11} /> Reset
                   </button>
                 </div>
-                <button
-                  onClick={async () => {
-                    try {
-                      await api.replayControl('load_latest_spool')
-                      setOverview(await api.overview(timeWindow, multiSensorOnly))
-                      flash('Loaded latest spool capture')
-                    } catch {
-                      flash('No live spool capture found yet — start capture_spool.py or choose a sample source')
-                    }
-                  }}
-                  className="dg-btn w-full py-1.5 text-[11px] cursor-pointer"
-                  title="Data-diode mode: load the newest rotated .pcapng file dropped into var/spool/"
-                >
-                  Load latest spool
-                </button>
+                {overview?.sources.some((s) => s.id === 'live_spool') && (
+                  <button
+                    onClick={async () => {
+                      try {
+                        await api.replayControl('load_latest_spool')
+                        setOverview(await api.overview(timeWindow, multiSensorOnly))
+                        flash('Loaded latest spool capture')
+                      } catch {
+                        flash('No live spool capture found yet — start capture_spool.py or choose a sample source')
+                      }
+                    }}
+                    className="dg-btn w-full py-1.5 text-[11px] cursor-pointer"
+                    title="Data-diode mode: load the newest rotated .pcapng file dropped into var/spool/"
+                  >
+                    Load latest spool
+                  </button>
+                )}
                 <button onClick={() => setAdvOpen((o) => !o)} className="flex items-center gap-1 text-[10.5px] px-1 pt-0.5 cursor-pointer" style={{ color: 'var(--text-3)' }}>
                   {advOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />} Advanced ({overview?.replay.index ?? 0}/{overview?.replay.total_events ?? 0})
                 </button>
@@ -646,15 +648,31 @@ export function App() {
                   Choose a passive local source below to start streaming metadata (zero payloads stored).
                 </div>
                 <div className="flex flex-wrap justify-center gap-2.5 pt-1">
-                  <button onClick={() => handleSelectSource('live_network', 'Live Network')} className="dg-btn-primary px-4 py-2 text-[12.5px] cursor-pointer">
-                    Start Live Capture
-                  </button>
-                  <button onClick={() => handleSelectSource('wire_demo', 'Wire Demo')} className="dg-btn px-4 py-2 text-[12.5px] cursor-pointer">
-                    Load Wire Demo
-                  </button>
-                  <button onClick={() => handleSelectSource('heavy_corpus', 'Heavy Lab Corpus')} className="dg-btn px-4 py-2 text-[12.5px] cursor-pointer">
-                    Load Heavy Lab Corpus
-                  </button>
+                  {overview.sources.some((s) => s.id === 'live_network') && (
+                    <button onClick={() => handleSelectSource('live_network', 'Live Network')} className="dg-btn-primary px-4 py-2 text-[12.5px] cursor-pointer">
+                      Start Live Capture
+                    </button>
+                  )}
+                  {overview.sources.some((s) => s.id === 'live_spool') && (
+                    <button onClick={() => handleSelectSource('live_spool', 'Live Spool')} className="dg-btn px-4 py-2 text-[12.5px] cursor-pointer">
+                      Load Live Spool
+                    </button>
+                  )}
+                  {overview.sources.some((s) => s.id === 'wire_demo') && (
+                    <button onClick={() => handleSelectSource('wire_demo', 'Wire Demo')} className="dg-btn px-4 py-2 text-[12.5px] cursor-pointer">
+                      Load Wire Demo
+                    </button>
+                  )}
+                  {overview.sources.some((s) => s.id === 'heavy_corpus') && (
+                    <button onClick={() => handleSelectSource('heavy_corpus', 'Heavy Lab Corpus')} className="dg-btn px-4 py-2 text-[12.5px] cursor-pointer">
+                      Load Heavy Lab Corpus
+                    </button>
+                  )}
+                  {overview.sources.some((s) => s.id === 'demo_fixture') && (
+                    <button onClick={() => handleSelectSource('demo_fixture', 'Demo Fixture')} className="dg-btn px-4 py-2 text-[12.5px] cursor-pointer">
+                      Load Demo Fixture
+                    </button>
+                  )}
                 </div>
               </div>
             ) : (

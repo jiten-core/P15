@@ -287,3 +287,12 @@ def test_profile_switcher_and_public_wifi_preset_and_ranking(tmp_path: Path) -> 
         first = inc["incidents"][0]
         assert "risk_score" in first and "why_it_fired" in first and "suggested_next_step" in first
         assert "triggered_rule" in first
+
+
+def test_ml_score_refuses_when_no_source_loaded(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    dg = client.app.state.dg  # type: ignore[attr-defined]
+    dg.active_source = {"id": "none", "label": "No Source Loaded", "mode": "IDLE", "path": "", "size_bytes": 0, "filename": ""}
+    r = client.post("/api/ml/score")
+    assert r.status_code == 400
+    assert "No capture source loaded" in r.json()["detail"]

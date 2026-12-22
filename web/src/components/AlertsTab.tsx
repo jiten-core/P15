@@ -375,8 +375,8 @@ export function AlertsTab({
                     </td>
                     <td className="py-2 pr-3 mono whitespace-nowrap">{Number(a.confidence).toFixed(2)}</td>
                     <td className="py-2 pr-3 mono whitespace-nowrap" title={SENSOR_TIP}>{a.sensor_badge}</td>
-                    <td className="py-2 pr-3 mono truncate max-w-[240px]" title={`${a.src_ip} → ${a.dst_ip}`}>{a.src_ip} → {a.dst_ip}</td>
-                    <td className="py-2 pr-3 mono whitespace-nowrap" style={{ color: 'var(--text-2)' }}>{a.detector_id}</td>
+                    <td className="py-2 pr-3 mono truncate max-w-[175px]" title={`${a.src_ip} → ${a.dst_ip}`}>{a.src_ip} → {a.dst_ip}</td>
+                    <td className="py-2 pr-3 mono whitespace-nowrap text-[11px]" style={{ color: 'var(--text-2)' }}>{a.detector_id}</td>
                     <td className="py-2 mono whitespace-nowrap text-[11px]" style={{ color: 'var(--text-3)' }}>{a.triage_state || a.triage_status}</td>
                   </tr>
                 )

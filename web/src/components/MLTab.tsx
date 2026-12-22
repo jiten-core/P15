@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Cpu, Zap } from 'lucide-react'
 import { api } from '../api'
 import type { MLResponse } from '../types'
@@ -108,7 +108,8 @@ export function MLTab() {
                 <XAxis dataKey="name" tick={{ fill: 'var(--text-3)', fontSize: 9.5 }} angle={-22} textAnchor="end" interval={0} height={54} axisLine={{ stroke: 'var(--border)' }} tickLine={false} />
                 <YAxis domain={[0, 1]} tick={{ fill: 'var(--text-3)', fontSize: 10 }} axisLine={false} tickLine={false} />
                 <Tooltip contentStyle={{ background: 'var(--surface)', border: '1px solid var(--border-strong)', borderRadius: 6, fontSize: 11, color: 'var(--text)' }} />
-                <Bar dataKey="f1" name="F1" fill="var(--accent)" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                <Legend verticalAlign="top" height={22} wrapperStyle={{ fontSize: 10.5, color: 'var(--text-2)' }} />
+                <Bar dataKey="f1" name="F1 Score" fill="var(--accent)" radius={[3, 3, 0, 0]} isAnimationActive={false} />
                 <Bar dataKey="pr_auc" name="PR-AUC" fill="var(--text-3)" radius={[3, 3, 0, 0]} isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>

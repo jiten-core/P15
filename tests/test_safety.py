@@ -19,10 +19,7 @@ FORBIDDEN_TERMS = ("probe_source", "block_ip", "quarantine_host", "send_packet",
 
 
 def core_python_files():
-    for path in CORE_DIR.rglob("*.py"):
-        if path.name == "copilot.py":
-            continue
-        yield path
+    yield from CORE_DIR.rglob("*.py")
 
 
 def test_safety_boundary_flags_are_passive_and_read_only():
@@ -110,12 +107,9 @@ def test_core_modules_use_only_stdlib_and_lazy_optional_ml_dependencies():
     assert "lightgbm" not in inference_roots
 
 
-def test_copilot_is_opt_in_and_only_network_capable_module():
+def test_copilot_is_opt_in_and_core_has_zero_urllib_imports():
     assert CopilotConfig().enabled is False
-    copilot_path = CORE_DIR / "copilot.py"
-    source = copilot_path.read_text(encoding="utf-8")
-    assert "urllib.request" in source
-    # Only copilot should mention outbound HTTP helpers.
+    # Zero files inside diodeguard/ — including copilot.py — may import urllib/urlopen.
     for path in core_python_files():
         text = path.read_text(encoding="utf-8")
         assert "urlopen" not in text, f"unexpected outbound HTTP helper in {path}"

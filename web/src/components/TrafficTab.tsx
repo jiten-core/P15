@@ -409,13 +409,13 @@ export function TrafficTab({ initialFollowFlow, onClearFollowFlow, initialFilter
                     {Number(p.delta_t_ms || 0).toFixed(1)}
                   </td>
                   <td className="py-1.5 pr-2 mono whitespace-nowrap">{p.protocol}</td>
-                  <td className="py-1.5 pr-2 mono truncate max-w-[280px]" title={`${fmtHostPort(p.src_ip, p.src_port)} → ${fmtHostPort(p.dst_ip, p.dst_port)}`}>
+                  <td className="py-1.5 pr-2 mono truncate max-w-[220px]" title={`${fmtHostPort(p.src_ip, p.src_port)} → ${fmtHostPort(p.dst_ip, p.dst_port)}`}>
                     {fmtHostPort(p.src_ip, p.src_port)} → {fmtHostPort(p.dst_ip, p.dst_port)}
                   </td>
                   <td className="py-1.5 pr-2 mono text-right whitespace-nowrap">
                     {p.bytes_out ?? 0}/{p.bytes_in ?? '—'}
                   </td>
-                  <td className="py-1.5 pr-2 mono truncate max-w-[300px]" style={{ color: 'var(--text-2)' }}>
+                  <td className="py-1.5 pr-2 mono truncate max-w-[200px]" style={{ color: 'var(--text-2)' }}>
                     <Tag label={(p.row_tag || 'plain').toUpperCase()} tag={p.row_tag} />{' '}
                     {p.info_summary || 'metadata'}
                   </td>
@@ -501,14 +501,24 @@ export function TrafficTab({ initialFollowFlow, onClearFollowFlow, initialFilter
                   <GitCommitHorizontal size={11} /> Follow Flow
                 </button>
               </div>
-              <div className="flex items-end gap-[2px] h-10 px-1.5 rounded" style={{ background: 'var(--surface-2)' }}>
-                {(selected.packet_sizes && selected.packet_sizes.length > 0
-                  ? selected.packet_sizes
-                  : (data?.packets || []).slice(0, 24).map((p) => Number(p.bytes_out || 0) + Number(p.bytes_in || 0))
-                ).map((sz, i) => {
-                  const hPct = Math.min(100, Math.max(12, Math.log1p(Math.max(0, sz)) * 9))
-                  return <div key={i} className="flex-1 rounded-t" style={{ height: `${hPct}%`, background: selected.alerts > 0 ? 'var(--high)' : 'var(--chart-line)', opacity: 0.78 }} />
-                })}
+              <div className="flex items-end gap-1 h-11 px-2 py-1 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+                {selected.packet_sizes && selected.packet_sizes.length > 0 ? (
+                  selected.packet_sizes.map((sz, i) => {
+                    const hPct = Math.min(100, Math.max(12, Math.log1p(Math.max(0, sz)) * 9))
+                    return (
+                      <div
+                        key={i}
+                        className="flex-1 max-w-[8px] rounded-t"
+                        style={{ height: `${hPct}%`, background: selected.alerts > 0 ? 'var(--high)' : 'var(--text-2)', opacity: 0.78 }}
+                        title={`#${i + 1}: ${sz} B`}
+                      />
+                    )
+                  })
+                ) : (
+                  <span className="mono text-[10px] self-center" style={{ color: 'var(--text-3)' }}>
+                    No per-packet size sequence recorded for this row.
+                  </span>
+                )}
               </div>
             </div>
           </aside>

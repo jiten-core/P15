@@ -310,7 +310,7 @@ export function MonitorTab({
               <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-sm" style={{ background: 'var(--med)' }} />Med</span>
             </div>
           </div>
-          <div className="h-[268px] w-full">
+          <div className="h-[244px] w-full">
             {chartData.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
                 <ComposedChart data={chartData} margin={{ top: 8, right: 8, bottom: 2, left: -12 }}>
@@ -381,14 +381,14 @@ export function MonitorTab({
               )}
             </div>
           </div>
-          <div className="overflow-y-auto overflow-x-auto max-h-[268px] flex-1 pr-1.5">
-            <table className="w-full text-[11.5px] border-collapse">
+          <div className="overflow-y-auto overflow-x-hidden max-h-[244px] flex-1 pr-1">
+            <table className="w-full text-[11.5px] border-collapse table-fixed">
               <thead>
                 <tr className="text-left text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>
-                  <th className="py-1.5 pr-2 font-medium">Last</th>
-                  <th className="py-1.5 pr-2 font-medium">Incident</th>
-                  <th className="py-1.5 pr-2 font-medium" title={SENSOR_TIP}>Sensors</th>
-                  <th className="py-1.5 pr-1 font-medium text-right">Sev</th>
+                  <th className="py-1.5 pr-1.5 font-medium w-[62px]">Last</th>
+                  <th className="py-1.5 pr-1.5 font-medium">Incident</th>
+                  <th className="py-1.5 pr-1.5 font-medium w-[58px]" title={SENSOR_TIP}>Sensors</th>
+                  <th className="py-1.5 pr-1 font-medium text-right w-[52px]">Sev</th>
                 </tr>
               </thead>
               <tbody>

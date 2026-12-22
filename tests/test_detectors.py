@@ -530,3 +530,69 @@ def test_positive_real_attacks_still_fire_in_balanced_live_and_public_profiles()
                 "bytes_out": 60, "packets": 1, "syn": True, "tcp_flags": "SYN",
             }))
         assert any(a["threat_class"] == "reconnaissance" for a in alerts)
+
+
+def test_v26_grill_regressions_balanced_live_and_reused_ja3():
+    from diodeguard.pipeline import PipelineConfig
+
+    # 1. mDNS/SSDP burst in balanced_live -> 0 DDoS alerts, even on unrelated HTTPS flows.
+    p = StreamPipeline(config=PipelineConfig(detection_profile="balanced_live", suppression_seconds=0.0))
+    alerts = []
+    for i in range(60):
+        alerts.extend(p.process({
+            "timestamp": f"2026-12-22T15:00:00.{i * 15:03d}Z",
+            "flow_id": f"m-{i}",
+            "src_ip": f"10.50.0.{(i % 25) + 1}", "dst_ip": "224.0.0.251",
+            "src_port": 5353, "dst_port": 5353, "protocol": "UDP",
+            "bytes_out": 280, "packets": 1,
+        }))
+    alerts.extend(p.process({
+        "timestamp": "2026-12-22T15:00:01.000Z", "flow_id": "https-innocent",
+        "src_ip": "10.50.0.15", "dst_ip": "142.250.1.20",
+        "src_port": 54321, "dst_port": 443, "protocol": "TCP",
+        "bytes_out": 1200, "bytes_in": 4000, "packets": 4, "tcp_flags": "PSH,ACK", "syn": False,
+    }))
+    assert [a for a in alerts if a["threat_class"] == "ddos"] == []
+
+    # 2. Normal HTTPS browsing across 25 CDN IPs -> 0 Recon alerts in balanced_live.
+    p = StreamPipeline(config=PipelineConfig(detection_profile="balanced_live", suppression_seconds=0.0))
+    alerts = []
+    for i in range(25):
+        alerts.extend(p.process({
+            "timestamp": _ts(i), "flow_id": f"web-{i}",
+            "src_ip": "10.50.0.10", "dst_ip": f"104.18.{i}.1",
+            "src_port": 50000 + i, "dst_port": 443, "protocol": "TCP",
+            "bytes_out": 800, "bytes_in": 6000, "packets": 8,
+            "tcp_flags": "PSH,ACK", "syn": False, "connection_outcome": "success",
+        }))
+    assert [a for a in alerts if a["threat_class"] == "reconnaissance"] == []
+
+    # 3. Periodic DNS queries to 8.8.8.8:53 every 10s -> 0 C2 alerts in balanced_live.
+    p = StreamPipeline(config=PipelineConfig(detection_profile="balanced_live", suppression_seconds=0.0))
+    alerts = []
+    for i in range(12):
+        alerts.extend(p.process({
+            "timestamp": _ts(i * 10), "flow_id": f"dns-poll-{i}",
+            "src_ip": "10.50.0.10", "dst_ip": "8.8.8.8",
+            "src_port": 51000 + i, "dst_port": 53, "protocol": "UDP",
+            "event_type": "dns", "record_type": "A", "query_name": "google.com",
+            "bytes_out": 80, "packets": 1,
+        }))
+    assert [a for a in alerts if a["threat_class"] == "c2_beaconing"] == []
+
+    # 4. Reused JA3 C2 across 4 periodic flows with timing + packet-size variance -> FIRES!
+    p = StreamPipeline(config=PipelineConfig(detection_profile="balanced_live", suppression_seconds=0.0))
+    alerts = []
+    for i in range(4):
+        alerts.extend(p.process({
+            "timestamp": _ts(i * 30), "flow_id": f"reused-ja3-{i}",
+            "src_ip": "10.50.0.97", "dst_ip": "198.51.100.99",
+            "src_port": 59000, "dst_port": 443, "protocol": "TCP",
+            "bytes_out": 600, "bytes_in": 450, "packets": 4,
+            "tls_fingerprint": "deadbeefdeadbeefdeadbeefdeadbeef",
+            "tls_version": "TLS1.3",
+            "packet_sizes": [64, 64, 5200] if i == 3 else [500, 500, 500],
+        }))
+    tls = [a for a in alerts if a["threat_class"] == "encrypted_session_anomaly"]
+    assert tls
+    assert tls[0]["evidence_features"]["triggered_rule"] == "correlated_tls_behavior"

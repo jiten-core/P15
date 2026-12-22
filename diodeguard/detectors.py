@@ -158,7 +158,7 @@ class DDoSRollingDetector(Detector):
 
     def evaluate(self, event: Any, f: dict[str, Any]) -> Detection | None:
         profile = _active_profile(f)
-        if profile == "public_high_noise" and _is_multicast_or_discovery(event):
+        if profile in ("balanced_live", "public_high_noise") and _is_multicast_or_discovery(event):
             return None
 
         event_count = f.get("window_event_count") or 0
@@ -239,7 +239,16 @@ class DDoSRollingDetector(Detector):
                 )
             udp_reflection = udp_dominant and src_port in REFLECTOR_PORTS and amp_like
             baseline_warmed = long_window_flows >= min_warm_flows or elapsed_s >= min_warm_s
-            broad_source_burst = event_count >= min_broad_events and unique_sources >= min_broad_sources
+            dst_60s = (f.get("ddos_windows") or {}).get("60s") or {}
+            dst_60s_sources = int(dst_60s.get("unique_sources") if dst_60s.get("unique_sources") is not None else unique_sources)
+            dst_60s_flows = int(dst_60s.get("flows") if dst_60s.get("flows") is not None else event_count)
+            # Use per-destination window counts so unrelated HTTPS flows never inherit a
+            # multicast/discovery burst happening elsewhere on the link.
+            broad_source_burst = (
+                dst_60s_flows >= min_broad_events
+                and dst_60s_sources >= min_broad_sources
+                and (syn_ratio >= 0.5 or udp_dominant or burst_sources >= min_sources_quic)
+            )
             single_source_tcp = not udp_dominant and burst_sources <= 1 and syn_ratio < 0.5
             # Exempt single-source UDP/443 QUIC streaming, EXCEPT stark one-way floods (bytes_in == 0).
             one_way_udp_flood = bytes_in is not None and float(bytes_in) == 0.0 and flows_per_sec >= min_udp_fps
@@ -358,6 +367,13 @@ class ReconnaissanceDetector(Detector):
         port_floor = 50 if profile == "public_high_noise" else 25
         if not (hosts >= host_floor or ports >= port_floor):
             return None
+        # Under live profiles, normal browsing hitting 20+ CDN IPs on 80/443 should not
+        # fire host_sweep_fanout unless connections are failing or scanning many ports.
+        if profile != "standard" and ports < port_floor:
+            dst_port = _get(event, "dst_port")
+            fail_ratio = float(f.get("connection_failure_ratio") or 0.0)
+            if dst_port in (80, 443) and fail_ratio < 0.4:
+                return None
         triggered_rule = "port_scan_fanout" if ports >= port_floor else "host_sweep_fanout"
         why = (
             f"Single source contacted {hosts} distinct hosts and {ports} distinct destination ports "
@@ -402,7 +418,7 @@ class C2BeaconDetector(Detector):
             dst_port = _get(event, "dst_port")
             bytes_out = _get(event, "bytes_out")
             bytes_in = _get(event, "bytes_in")
-            if dst_port == 123:
+            if dst_port in (53, 123):
                 return None
             if bytes_in is None and bytes_out is not None and float(bytes_out) < 64.0:
                 return None
@@ -615,11 +631,14 @@ class EncryptedSessionDetector(Detector):
             if ja3_hit is None and not explicit_rare and len(signals) < 3:
                 return None
         elif profile == "balanced_live":
-            # Never fire on novelty flags alone (every new HTTPS site triggers them).
-            if ja3_hit is None and not explicit_rare and not (has_novelty and has_behavior):
+            # Never fire on novelty flags alone (every new HTTPS site triggers them),
+            # but DO catch reused-JA3 C2 showing both timing regularity and size variance.
+            both_behavior = timing_anomaly and size_anomaly
+            if ja3_hit is None and not explicit_rare and not (has_novelty and has_behavior) and not both_behavior:
                 return None
         else:  # public_high_noise
-            if ja3_hit is None and not (explicit_rare and has_behavior) and not (has_novelty and has_behavior):
+            both_behavior = timing_anomaly and size_anomaly
+            if ja3_hit is None and not (explicit_rare and has_behavior) and not (has_novelty and has_behavior) and not both_behavior:
                 return None
 
         prevalence = f.get("tls_fingerprint_prevalence")
@@ -645,11 +664,18 @@ class EncryptedSessionDetector(Detector):
             next_step = "Check JA3/JA4/JA3S reputation and SNI before taking action."
             severity = "medium"
         else:
-            triggered_rule = "novel_tls_plus_behavior"
-            why = (
-                "Novel TLS/QUIC metadata coincided with behavioral anomalies "
-                f"({', '.join(s for s in signals if 'timing' in s or 'size' in s)}). Payload NOT decrypted."
-            )
+            if has_novelty:
+                triggered_rule = "novel_tls_plus_behavior"
+                why = (
+                    "Novel TLS/QUIC metadata coincided with behavioral anomalies "
+                    f"({', '.join(s for s in signals if 'timing' in s or 'size' in s)}). Payload NOT decrypted."
+                )
+            else:
+                triggered_rule = "correlated_tls_behavior"
+                why = (
+                    "Reused TLS/QUIC fingerprint exhibited correlated timing regularity and packet-size variance "
+                    f"({', '.join(s for s in signals if 'timing' in s or 'size' in s)}). Payload NOT decrypted."
+                )
             next_step = "Review flow timing/sizes in Follow Flow and mute benign apps if expected."
             severity = "high"
 

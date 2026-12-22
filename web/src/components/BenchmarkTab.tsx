@@ -48,9 +48,15 @@ export function BenchmarkTab() {
         <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_1fr] gap-3">
           <div className="h-[195px]">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={perfChart} layout="vertical" margin={{ top: 4, right: 18, bottom: 4, left: 8 }}>
+              <BarChart data={perfChart} layout="vertical" margin={{ top: 4, right: 20, bottom: 18, left: 8 }}>
                 <CartesianGrid stroke="var(--grid)" horizontal={false} />
-                <XAxis type="number" tick={{ fill: 'var(--text-3)', fontSize: 10 }} axisLine={{ stroke: 'var(--border)' }} tickLine={false} />
+                <XAxis
+                  type="number"
+                  tick={{ fill: 'var(--text-3)', fontSize: 10 }}
+                  axisLine={{ stroke: 'var(--border)' }}
+                  tickLine={false}
+                  label={{ value: 'events / sec (higher is faster)', position: 'insideBottom', offset: -10, fill: 'var(--text-3)', fontSize: 10 }}
+                />
                 <YAxis type="category" dataKey="name" width={130} tick={{ fill: 'var(--text-2)', fontSize: 10.5 }} axisLine={false} tickLine={false} />
                 <Tooltip contentStyle={{ background: 'var(--surface)', border: '1px solid var(--border-strong)', borderRadius: 6, fontSize: 11, color: 'var(--text)' }} />
                 <Bar dataKey="eps" name="Events / sec" fill="var(--accent)" radius={[0, 3, 3, 0]} isAnimationActive={false} />

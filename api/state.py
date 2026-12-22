@@ -1715,6 +1715,8 @@ class DiodeGuardAPIState:
 
     def score_current_capture(self) -> dict[str, Any]:
         with self.lock:
+            if self.active_source.get("id") == "none":
+                raise ValueError("No capture source loaded. Select a source or upload a PCAP first.")
             if not (self.bundle_dir / "bundle.json").is_file():
                 raise ValueError("models_bundle/bundle.json is missing.")
             bundle = ModelBundle.load(self.bundle_dir)

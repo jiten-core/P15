@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
-from typing import Any
+from typing import Any, Callable
 
 SENSITIVE_KEYS = {
     "payload", "raw_payload", "content", "contents", "secret", "secrets",
@@ -141,44 +140,18 @@ def local_summary(alert: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _call_llm(sanitized_alert: dict[str, Any], config: CopilotConfig) -> str:
-    # Optional, explicit opt-in path. Core detection never imports or calls this.
-    import urllib.request
+def summarize_alert(
+    alert: dict[str, Any],
+    config: CopilotConfig | None = None,
+    *,
+    llm_caller: Callable[[dict[str, Any], CopilotConfig], str] | None = None,
+) -> dict[str, Any]:
+    """Summarize a structured alert.
 
-    prompt = (
-        "You are an advisory analyst copilot for passive network metadata alerts. "
-        "Use only the structured alert JSON supplied. Do not claim to have probed, "
-        "blocked, decrypted, or modified anything. Summarize the evidence, list two "
-        "investigation questions, and state uncertainty. Return concise plain text. "
-        "Structured alert: " + json.dumps(sanitized_alert, sort_keys=True)
-    )
-    payload = json.dumps({
-        "model": config.model,
-        "messages": [
-            {"role": "system", "content": "Advisory only; never perform active network actions or override detectors."},
-            {"role": "user", "content": prompt},
-        ],
-        "temperature": 0.1,
-    }).encode("utf-8")
-    request = urllib.request.Request(
-        config.base_url,
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {config.api_key or ''}",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(request, timeout=config.timeout) as response:
-        body = json.loads(response.read().decode("utf-8"))
-    choices = body.get("choices") or []
-    if not choices:
-        raise ValueError("copilot response contained no choices")
-    return str(choices[0].get("message", {}).get("content", "")).strip()
-
-
-def summarize_alert(alert: dict[str, Any], config: CopilotConfig | None = None) -> dict[str, Any]:
-    """Summarize a structured alert. LLM is used only when explicitly enabled."""
+    Core enclave code has zero network imports; callers that explicitly opt into
+    an external LLM must supply ``llm_caller`` from outside ``diodeguard/``
+    (for example ``api.copilot_client.call_llm_http``).
+    """
     config = config or CopilotConfig()
     base = local_summary(alert)
     if not config.enabled or not config.api_key:
@@ -186,8 +159,13 @@ def summarize_alert(alert: dict[str, Any], config: CopilotConfig | None = None) 
             base["mode"] = "local_fallback"
             base["fallback_reason"] = "copilot enabled but no API key configured"
         return base
+    if llm_caller is None:
+        fallback = dict(base)
+        fallback["mode"] = "local_fallback"
+        fallback["fallback_reason"] = "no external llm_caller supplied outside core enclave"
+        return fallback
     try:
-        text = _call_llm(base["sanitized_alert"], config)
+        text = llm_caller(base["sanitized_alert"], config)
         if not text:
             raise ValueError("empty copilot response")
         result = dict(base)
