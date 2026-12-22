@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Filter, GitCommitHorizontal, ListOrdered, Search, ShieldCheck, X } from 'lucide-react'
-import { api, shortTime } from '../api'
+import { api, fmtHostPort, shortTime } from '../api'
 import type { FlowStreamResponse, PacketRow, TrafficResponse } from '../types'
 
 interface Props {
@@ -158,7 +158,15 @@ export function TrafficTab({ initialFollowFlow, onClearFollowFlow }: Props) {
               aria-label="Display filter"
             />
             {filterInput && (
-              <button onClick={() => applyChip('')} className="cursor-pointer" style={{ color: 'var(--text-3)' }} aria-label="Clear filter">
+              <button
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  applyChip('')
+                }}
+                className="cursor-pointer"
+                style={{ color: 'var(--text-3)' }}
+                aria-label="Clear filter"
+              >
                 <X size={12} />
               </button>
             )}
@@ -313,8 +321,8 @@ export function TrafficTab({ initialFollowFlow, onClearFollowFlow }: Props) {
                     {Number(p.delta_t_ms || 0).toFixed(1)}
                   </td>
                   <td className="py-1.5 pr-2 mono whitespace-nowrap">{p.protocol}</td>
-                  <td className="py-1.5 pr-2 mono whitespace-nowrap">
-                    {p.src_ip}:{p.src_port ?? '-'} → {p.dst_ip}:{p.dst_port ?? '-'}
+                  <td className="py-1.5 pr-2 mono truncate max-w-[240px]" title={`${fmtHostPort(p.src_ip, p.src_port)} → ${fmtHostPort(p.dst_ip, p.dst_port)}`}>
+                    {fmtHostPort(p.src_ip, p.src_port)} → {fmtHostPort(p.dst_ip, p.dst_port)}
                   </td>
                   <td className="py-1.5 pr-2 mono text-right whitespace-nowrap">
                     {p.bytes_out ?? 0}/{p.bytes_in ?? '—'}
@@ -361,8 +369,8 @@ export function TrafficTab({ initialFollowFlow, onClearFollowFlow }: Props) {
               <InspectorGroup
                 title="Transport (L3 / L4)"
                 entries={[
-                  ['Src IP/Port', `${selected.src_ip}:${selected.src_port ?? '-'}`],
-                  ['Dst IP/Port', `${selected.dst_ip}:${selected.dst_port ?? '-'}`],
+                  ['Src IP/Port', fmtHostPort(selected.src_ip, selected.src_port)],
+                  ['Dst IP/Port', fmtHostPort(selected.dst_ip, selected.dst_port)],
                   ['Protocol', selected.protocol],
                   ['TCP Flags', selected.tcp_flags || '—'],
                   ['Packets', String(selected.packets ?? 1)],
@@ -467,7 +475,7 @@ export function TrafficTab({ initialFollowFlow, onClearFollowFlow }: Props) {
                     <td className="py-1 pr-2" style={{ color: 'var(--text-3)' }}>{st.seq}</td>
                     <td className="py-1 pr-2">{shortTime(st.timestamp)}</td>
                     <td className="py-1 pr-2 text-right" style={{ color: 'var(--text-3)' }}>{st.delta_t_ms.toFixed(1)}</td>
-                    <td className="py-1 pr-2">{st.src_ip}:{st.src_port ?? '-'} → {st.dst_ip}:{st.dst_port ?? '-'}</td>
+                    <td className="py-1 pr-2">{fmtHostPort(st.src_ip, st.src_port)} → {fmtHostPort(st.dst_ip, st.dst_port)}</td>
                     <td className="py-1 pr-2">{st.tcp_flags || '—'}</td>
                     <td className="py-1 pr-2 text-right">{st.bytes_out ?? 0}/{st.bytes_in ?? '—'}</td>
                     <td className="py-1 truncate max-w-[200px]" style={{ color: 'var(--text-2)' }}>{st.info_summary}</td>

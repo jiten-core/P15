@@ -124,3 +124,63 @@ def test_deduplicator_tracks_repeat_count_and_reemits_only_on_escalation():
     assert restored.suppressed == 3
     sup, st, meta = restored.check("k1", 160.0, severity="critical")
     assert (sup, st, meta["repeat_count"]) == (True, "suppressed", 7)
+
+
+def test_wifi_google_ipv6_https_burst_does_not_fire_ddos():
+    """Reproduces real Jio IPv6 Wi-Fi false positive (3 Google CDN IPs, syn_ratio=0, low entropy)."""
+    pipe = StreamPipeline(config=PipelineConfig(suppression_seconds=0.0))
+    srcs = ("2001:4860:4828:d00::", "2404:6800:4003:c1c::bc", "2001:4860:4844:400::")
+    dst = "2409:40c1:414d:8f94:d47a:6afa:5e78:431b"
+    alerts = []
+    for i in range(45):
+        alerts.extend(pipe.process({
+            "timestamp": f"2026-12-22T05:46:00.{i * 20:03d}Z",
+            "flow_id": f"wifi-https-{i}",
+            "src_ip": srcs[i % 3], "dst_ip": dst,
+            "src_port": 443, "dst_port": 53407, "protocol": "TCP",
+            "bytes_out": 800, "packets": 1, "syn": False, "tcp_flags": "PSH,ACK",
+        }))
+    assert [a for a in alerts if a["threat_class"] == "ddos"] == []
+
+
+def test_millisecond_https_burst_does_not_fire_c2_beacon():
+    """Reproduces real 27ms Google HTTPS burst false positive."""
+    pipe = StreamPipeline(config=PipelineConfig(suppression_seconds=0.0))
+    alerts = []
+    for i, ms in enumerate((0, 27, 54)):
+        alerts.extend(pipe.process({
+            "timestamp": f"2026-12-22T05:46:00.{ms:03d}Z",
+            "flow_id": f"ms-b-{i}",
+            "src_ip": "2409:40c1:414d:8f94:d47a:6afa:5e78:431b",
+            "dst_ip": "2001:4860:4846:400::",
+            "src_port": 51000, "dst_port": 443, "protocol": "TCP",
+            "bytes_out": 120, "packets": 1, "tcp_flags": "PSH,ACK",
+        }))
+    assert [a for a in alerts if a["threat_class"] == "c2_beaconing"] == []
+
+
+def test_ipv6_flow_key_brackets_address():
+    from diodeguard.flow_agg import format_flow_key
+    fk = format_flow_key({
+        "src_ip": "2409:40c1:414d:8f94:d47a:6afa:5e78:431b",
+        "dst_ip": "2001:4860:4844:400::",
+        "src_port": 53407, "dst_port": 443, "protocol": "TCP",
+    })
+    assert fk == "[2409:40c1:414d:8f94:d47a:6afa:5e78:431b]:53407->[2001:4860:4844:400::]:443/TCP"
+
+
+def test_tranco_allowlisted_domain_not_flagged_by_ngram_rule():
+    from diodeguard.detectors import DNSAnomalyDetector
+    det = DNSAnomalyDetector()
+    # Patch intelligence lookup cleanly to simulate a Tranco-allowlisted domain.
+    import diodeguard.detectors as dmod
+    orig = dmod.is_tranco_allowlisted
+    try:
+        dmod.is_tranco_allowlisted = lambda _q: True
+        hit = det.evaluate(
+            {"event_type": "dns", "query_name": "connectivitycheck.gstatic.com.example", "record_type": "A"},
+            {"dns_query_length": 33, "dns_query_entropy": 3.75, "dns_ngram_rarity": 0.91},
+        )
+        assert hit is None
+    finally:
+        dmod.is_tranco_allowlisted = orig

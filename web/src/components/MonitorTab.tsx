@@ -9,8 +9,8 @@ import {
   YAxis,
   CartesianGrid,
 } from 'recharts'
-import { Copy, Download, EyeOff, GitCommitHorizontal, ShieldCheck } from 'lucide-react'
-import { fmtDuration, severityColor, shortTime } from '../api'
+import { Code2, Copy, Download, EyeOff, GitCommitHorizontal, ShieldCheck, X } from 'lucide-react'
+import { buildFullAlertRecord, fmtDuration, fmtHostPort, severityColor, shortTime } from '../api'
 import type { AlertItem, OverviewResponse } from '../types'
 import { Sparkline } from './Sparkline'
 
@@ -27,6 +27,7 @@ interface Props {
 export function MonitorTab({ data, onTriage, onMutePattern, onFollowFlow, onCopy, timeWindow, onTimeWindow }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [triageBusy, setTriageBusy] = useState(false)
+  const [jsonModalOpen, setJsonModalOpen] = useState(false)
 
   const k = data.kpis
   const inc: AlertItem | null =
@@ -356,19 +357,28 @@ export function MonitorTab({ data, onTriage, onMutePattern, onFollowFlow, onCopy
                 <ShieldCheck size={14} /> Selected Incident · Advisory Action
               </div>
               {inc && (
-                <button
-                  onClick={() => onFollowFlow(inc.flow_key || inc.flow_id)}
-                  className="dg-btn px-2 py-0.5 text-[10.5px] mono inline-flex items-center gap-1 cursor-pointer"
-                  title="Open Flow Metadata Stream in Traffic & Captures"
-                >
-                  <GitCommitHorizontal size={11} /> Follow Flow
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => setJsonModalOpen(true)}
+                    className="dg-btn px-2 py-0.5 text-[10.5px] mono inline-flex items-center gap-1 cursor-pointer"
+                    title="Inspect Full Standardized Alert JSON"
+                  >
+                    <Code2 size={11} /> JSON
+                  </button>
+                  <button
+                    onClick={() => onFollowFlow(inc.flow_key || inc.flow_id)}
+                    className="dg-btn px-2 py-0.5 text-[10.5px] mono inline-flex items-center gap-1 cursor-pointer"
+                    title="Open Flow Metadata Stream in Traffic & Captures"
+                  >
+                    <GitCommitHorizontal size={11} /> Follow Flow
+                  </button>
+                </div>
               )}
             </div>
             {inc ? (
               <>
-                <div className="mono text-[12px] font-medium whitespace-nowrap overflow-x-auto pb-0.5">
-                  {inc.src_ip || '?'}:{inc.src_port ?? '-'} → {inc.dst_ip || '?'}:{inc.dst_port ?? '-'}
+                <div className="mono text-[11.5px] font-medium whitespace-nowrap overflow-x-auto pb-0.5">
+                  {fmtHostPort(inc.src_ip, inc.src_port)} → {fmtHostPort(inc.dst_ip, inc.dst_port)}
                 </div>
                 <div className="text-[11px] mb-2" style={{ color: 'var(--text-3)' }}>
                   <span className="inline-flex items-center gap-1 mr-1.5">
@@ -444,6 +454,52 @@ export function MonitorTab({ data, onTriage, onMutePattern, onFollowFlow, onCopy
           </div>
         </div>
       </div>
+
+      {jsonModalOpen && inc && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ background: 'rgba(0,0,0,0.65)' }}
+          onClick={() => setJsonModalOpen(false)}
+        >
+          <div
+            className="dg-card max-w-2xl w-full p-4 space-y-2.5 max-h-[85vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-[13px] font-semibold">Full Standardized Alert JSON</div>
+                <div className="text-[10.5px] mono" style={{ color: 'var(--text-3)' }}>
+                  schema_version 1.0 · metadata_only: true · payload_decrypted: false
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(JSON.stringify(buildFullAlertRecord(inc as unknown as Record<string, unknown>), null, 2))
+                      onCopy('Copied full alert JSON')
+                    } catch {
+                      onCopy('Copy unavailable')
+                    }
+                  }}
+                  className="dg-btn px-2 py-1 text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Copy size={11} /> Copy JSON
+                </button>
+                <button onClick={() => setJsonModalOpen(false)} className="dg-btn p-1 cursor-pointer" aria-label="Close JSON modal">
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+            <pre
+              className="mono text-[11px] p-3 rounded overflow-auto flex-1"
+              style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
+            >
+              {JSON.stringify(buildFullAlertRecord(inc as unknown as Record<string, unknown>), null, 2)}
+            </pre>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -101,13 +101,14 @@ class DDoSRollingDetector(Detector):
             and burst_sources <= 1
             and syn_ratio < 0.5
         )
+        dst_1s_entropy = float(dst_1s.get("source_entropy") or 0.0)
         rate_spike = (
             not single_source_tcp
             and flows_per_sec >= 20.0
             and (rate_change is None or (baseline_warmed and rate_change >= 3.0))
             and (
-                burst_sources >= 3
-                or syn_ratio >= 0.5
+                syn_ratio >= 0.5
+                or (burst_sources >= 10 and dst_1s_entropy >= 2.5 and flows_per_sec >= 30.0)
                 or (udp_dominant and flows_per_sec >= 100.0)
             )
         )
@@ -187,7 +188,9 @@ class C2BeaconDetector(Detector):
         count = f.get("pair_flow_count") or 0
         mean_gap = f.get("pair_interarrival_mean_s") or 0.0
         cv = f.get("pair_interarrival_cv") or 0.0
-        if count < 3 or mean_gap <= 0 or cv >= 0.12:
+        if count < 3 or mean_gap < 0.25 or cv >= 0.12:
+            return None
+        if mean_gap < 1.0 and count < 4:
             return None
         regularity = f.get("pair_interval_regularity")
         score = 0.66 + max(0.0, 1.0 - cv) * 0.16
@@ -234,7 +237,12 @@ class DNSAnomalyDetector(Detector):
         # Math + baseline fusion: never flag short benign Tranco Top-5k domains on entropy alone,
         # and boost detection when Tranco bigram perplexity confirms non-English/DGA structure.
         suspicious_legacy = (length >= 45) or (entropy >= 3.7 and not allowlisted)
-        suspicious_ngram = length >= 30 and entropy >= 3.3 and (ngram_rarity or 0.0) >= 0.85
+        suspicious_ngram = (
+            not allowlisted
+            and length >= 30
+            and entropy >= 3.3
+            and (ngram_rarity or 0.0) >= 0.85
+        )
         suspicious_tranco = (
             not allowlisted
             and tranco_ppl is not None

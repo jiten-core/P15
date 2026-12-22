@@ -1239,8 +1239,15 @@ class DiodeGuardAPIState:
             matched = [r for r in history if format_flow_key(r) == target]
             if not matched and "->" in target:
                 lhs, rhs = target.split("->", 1)
-                src_ip = lhs.split(":")[0].strip()
-                dst_ip = rhs.split(":")[0].strip()
+
+                def _extract_ip(part: str) -> str:
+                    p = part.strip().split("/")[0].strip()
+                    if p.startswith("[") and "]" in p:
+                        return p[1:p.index("]")]
+                    return p.rsplit(":", 1)[0] if p.count(":") == 1 else p
+
+                src_ip = _extract_ip(lhs)
+                dst_ip = _extract_ip(rhs)
                 matched = [
                     r for r in history
                     if (str(r.get("src_ip") or "") == src_ip and str(r.get("dst_ip") or "") == dst_ip)

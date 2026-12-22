@@ -133,3 +133,47 @@ export function fmtDuration(sec?: number): string {
   const s = Math.round(sec % 60)
   return s > 0 ? `${m}m ${s}s` : `${m}m`
 }
+
+export function fmtHostPort(host?: string | null, port?: number | null): string {
+  const h = host || '?'
+  const p = port !== null && port !== undefined ? String(port) : '-'
+  if (h.includes(':') && !h.startsWith('[')) return `[${h}]:${p}`
+  return `${h}:${p}`
+}
+
+export function buildFullAlertRecord(a: Record<string, unknown>): Record<string, unknown> {
+  return {
+    schema_version: a.schema_version ?? '1.0',
+    timestamp: a.timestamp,
+    first_seen: a.first_seen ?? a.timestamp,
+    last_seen: a.last_seen ?? a.timestamp,
+    duration_s: a.duration_s ?? 0,
+    flow_id: a.flow_id,
+    flow_key: a.flow_key,
+    src_ip: a.src_ip,
+    src_port: a.src_port,
+    dst_ip: a.dst_ip,
+    dst_port: a.dst_port,
+    threat_class: a.threat_class,
+    mitre_attack: a.mitre_attack,
+    severity: a.highest_severity ?? a.severity,
+    confidence: a.confidence,
+    confidence_semantics: a.confidence_semantics ?? 'heuristic_score_uncalibrated',
+    detector_id: a.detector_id,
+    model_version: a.model_version ?? 'heuristics-v0.1',
+    source_id: a.source_id,
+    sensor_badge: a.sensor_badge,
+    repeat_count: a.repeat_count ?? 1,
+    deduplication_key: a.deduplication_key,
+    deduplication_status: a.deduplication_status ?? 'new',
+    triage_state: a.triage_state ?? a.triage_status ?? 'open',
+    policy_status: a.policy_status ?? 'active',
+    explanation: a.explanation,
+    evidence_features: a.evidence_features ?? {},
+    missing_fields: a.missing_fields ?? [],
+    metadata_only: true,
+    payload_decrypted: false,
+    advisory_only: true,
+    ...(a.prev_hash ? { prev_hash: a.prev_hash } : {}),
+  }
+}

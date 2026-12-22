@@ -90,9 +90,17 @@ def flow_tuple_key(event: Any) -> tuple[Any, Any, Any, Any, str]:
     )
 
 
+def _fmt_host_port(host: Any, port: Any) -> str:
+    h = str(host or "?")
+    p = str(port) if port is not None else "-"
+    if ":" in h and not h.startswith("["):
+        return f"[{h}]:{p}"
+    return f"{h}:{p}"
+
+
 def format_flow_key(event: Any) -> str:
     src, dst, sport, dport, proto = flow_tuple_key(event)
-    return f"{src or '?'}:{sport if sport is not None else '-'}->{dst or '?'}:{dport if dport is not None else '-'}/{proto}"
+    return f"{_fmt_host_port(src, sport)}->{_fmt_host_port(dst, dport)}/{proto}"
 
 
 class StreamingFlowAggregator:

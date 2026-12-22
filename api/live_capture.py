@@ -112,10 +112,16 @@ def _iso_from_epoch(ep: float) -> str:
     return datetime.fromtimestamp(ep, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
+DNS_TYPE_NAMES = {
+    "1": "A", "2": "NS", "5": "CNAME", "6": "SOA", "12": "PTR",
+    "15": "MX", "16": "TXT", "28": "AAAA", "33": "SRV", "65": "HTTPS", "255": "ANY",
+}
+
+
 class LiveCaptureStream:
     """Background daemon reading live packet metadata from tshark into StreamPipeline."""
 
-    def __init__(self, *, max_history: int = 400, window_seconds: int = 45) -> None:
+    def __init__(self, *, max_history: int = 2000, window_seconds: int = 45) -> None:
         self.lock = threading.RLock()
         self.max_history = max_history
         self.window_seconds = window_seconds
@@ -265,7 +271,8 @@ class LiveCaptureStream:
             ]
             tcp_flags_str = ",".join(flag_list) if flag_list else None
             dns_q = parts[16].split(",")[0].strip() if len(parts) > 16 and parts[16].strip() else None
-            dns_t = parts[17].split(",")[0].strip() if len(parts) > 17 and parts[17].strip() else None
+            dns_t_raw = parts[17].split(",")[0].strip() if len(parts) > 17 and parts[17].strip() else None
+            dns_t = DNS_TYPE_NAMES.get(dns_t_raw, dns_t_raw) if dns_t_raw else None
             tls_sni = parts[18].split(",")[0].strip() if len(parts) > 18 and parts[18].strip() else None
 
             ev_type = "dns" if dns_q else ("quic" if "QUIC" in proto else "flow")
@@ -290,13 +297,13 @@ class LiveCaptureStream:
                     "event_type": ev_type,
                     "query_name": dns_q,
                     "record_type": dns_t,
+                    "tls_sni": tls_sni,
                     "tls_version": "QUIC" if "QUIC" in proto else ("TLS" if ("TLS" in proto or tls_sni) else None),
                     "direction": "observed",
                 }
                 emitted = self.pipeline.process_safe(ev)
                 ev["alerts"] = len(emitted)
                 ev["epoch"] = ep
-                ev["tls_sni"] = tls_sni
                 self.history.append(ev)
                 for a in emitted:
                     self.alerts.append(a)
