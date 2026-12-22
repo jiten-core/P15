@@ -295,3 +295,20 @@ export interface BenchmarkResponse {
   safety: Record<string, unknown>
   production_accuracy_claim: boolean
 }
+
+export interface StorageItem {
+  label: string
+  kind: 'file' | 'dir' | string
+  path: string
+  exists: boolean
+  files: number
+  size_bytes: number
+  purpose: string
+}
+
+export interface StorageResponse {
+  root: string
+  local_only: boolean
+  payload_bytes_stored: number
+  items: StorageItem[]
+}

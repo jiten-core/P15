@@ -1,15 +1,24 @@
 import { useEffect, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { CheckCircle2, ChevronDown, ChevronRight, Lock } from 'lucide-react'
+import { CheckCircle2, ChevronDown, ChevronRight, FolderOpen, Lock } from 'lucide-react'
 import { api } from '../api'
-import type { BenchmarkResponse } from '../types'
+import type { BenchmarkResponse, StorageResponse } from '../types'
+
+function fmtBytes(b: number): string {
+  if (b < 1024) return `${b} B`
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`
+  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`
+  return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
 
 export function BenchmarkTab() {
   const [data, setData] = useState<BenchmarkResponse | null>(null)
+  const [storage, setStorage] = useState<StorageResponse | null>(null)
   const [rawOpen, setRawOpen] = useState(false)
 
   useEffect(() => {
     api.benchmark().then(setData)
+    api.storage().then(setStorage)
   }, [])
 
   const mawi = (data?.reports?.mawi_2025 || {}) as Record<string, any>
@@ -72,6 +81,46 @@ export function BenchmarkTab() {
           </div>
         )}
       </div>
+
+      {/* Local Data Storage Paths */}
+      {storage && (
+        <div className="dg-card p-3.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[13px] font-semibold">
+              <FolderOpen size={14} /> Local Storage Paths (100% On-Disk · Zero Cloud · 0 Payloads)
+            </div>
+            <span className="mono text-[10px]" style={{ color: 'var(--text-3)' }}>
+              root: {storage.root}
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-[11px] mono border-collapse">
+              <thead>
+                <tr className="text-left text-[9.5px] uppercase tracking-wider" style={{ color: 'var(--text-3)', borderBottom: '1px solid var(--border)' }}>
+                  <th className="py-1 pr-3">Store</th>
+                  <th className="py-1 pr-3">Local Path</th>
+                  <th className="py-1 pr-3 text-right">Files</th>
+                  <th className="py-1 pr-3 text-right">Size</th>
+                  <th className="py-1">Purpose</th>
+                </tr>
+              </thead>
+              <tbody>
+                {storage.items.map((item) => (
+                  <tr key={item.path} style={{ borderBottom: '1px solid var(--border)' }}>
+                    <td className="py-1 pr-3 whitespace-nowrap" style={{ color: 'var(--text)' }}>{item.label}</td>
+                    <td className="py-1 pr-3 whitespace-nowrap" style={{ color: item.exists ? 'var(--text-2)' : 'var(--text-3)' }}>
+                      {item.path}
+                    </td>
+                    <td className="py-1 pr-3 text-right whitespace-nowrap">{item.files}</td>
+                    <td className="py-1 pr-3 text-right whitespace-nowrap">{fmtBytes(item.size_bytes)}</td>
+                    <td className="py-1 whitespace-nowrap" style={{ color: 'var(--text-3)' }}>{item.purpose}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       <div className="dg-card p-3.5 space-y-2.5">
         <div className="flex items-center gap-1.5 text-[13px] font-semibold">

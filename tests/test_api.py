@@ -186,3 +186,14 @@ def test_traffic_flows_packets_validation_and_follow_flow(tmp_path: Path) -> Non
     assert ff_body["payload_bytes_stored"] == 0
     assert ff_body["packet_count"] >= 1
     assert isinstance(ff_body["packet_sizes"], list)
+
+
+def test_storage_layout_lists_local_folders_and_zero_payloads(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    r = client.get("/api/storage")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["local_only"] is True
+    assert body["payload_bytes_stored"] == 0
+    labels = {i["label"] for i in body["items"]}
+    assert {"Triage Feedback", "Allowlist Rules", "Live Alert Log (SHA-256)", "Uploaded Captures", "Saved Exports"} <= labels

@@ -16,6 +16,7 @@ import threading
 import time
 from typing import Any
 
+from diodeguard.alerts import JSONLAlertSink
 from diodeguard.pipeline import PipelineConfig, StreamPipeline
 
 
@@ -121,10 +122,12 @@ DNS_TYPE_NAMES = {
 class LiveCaptureStream:
     """Background daemon reading live packet metadata from tshark into StreamPipeline."""
 
-    def __init__(self, *, max_history: int = 2000, window_seconds: int = 45) -> None:
+    def __init__(self, *, max_history: int = 2000, window_seconds: int = 45, alert_log_path: Path | None = None) -> None:
         self.lock = threading.RLock()
         self.max_history = max_history
         self.window_seconds = window_seconds
+        self.alert_log_path = alert_log_path or (Path(__file__).resolve().parents[1] / "var" / "state" / "alerts_live.jsonl")
+        self._alert_sink: JSONLAlertSink | None = None
         self.tshark_bin = find_tshark()
         self.interface_id: str | None = None
         self.interface_name: str = ""
@@ -174,6 +177,13 @@ class LiveCaptureStream:
             self.running = False
             proc = self._proc
             self._proc = None
+            sink = self._alert_sink
+            self._alert_sink = None
+        if sink is not None:
+            try:
+                sink.close()
+            except Exception:
+                pass
         if proc is not None and proc.poll() is None:
             try:
                 proc.terminate()
@@ -307,6 +317,12 @@ class LiveCaptureStream:
                 self.history.append(ev)
                 for a in emitted:
                     self.alerts.append(a)
+                    try:
+                        if self._alert_sink is None:
+                            self._alert_sink = JSONLAlertSink(self.alert_log_path, append=True, hash_chain=True)
+                        self._alert_sink.write(a)
+                    except Exception:
+                        pass
 
                 sec = int(time.time())
                 bkt = self.rate_buckets.setdefault(sec, {"packets": 0.0, "bytes": 0.0})

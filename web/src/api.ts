@@ -6,6 +6,7 @@ import type {
   IncidentsResponse,
   MLResponse,
   OverviewResponse,
+  StorageResponse,
   TrafficResponse,
 } from './types'
 
@@ -86,6 +87,7 @@ export const api = {
   ml: () => req<MLResponse>('/api/ml'),
   scoreML: () => req<MLResponse['last_scoring']>('/api/ml/score', { method: 'POST' }),
   benchmark: () => req<BenchmarkResponse>('/api/benchmark'),
+  storage: () => req<StorageResponse>('/api/storage'),
   triage: (alertId: string, label: string, note = '') =>
     req<{ ok: boolean; network_action_taken: boolean }>('/api/triage', {
       method: 'POST',

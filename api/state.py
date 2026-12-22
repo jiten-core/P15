@@ -385,6 +385,8 @@ class DiodeGuardAPIState:
         self.legacy_allowlist_path = ROOT / "var" / "allowlist.json"
         self.suricata_eve_path = ROOT / "var" / "corpus" / "heavy_suricata_eve.json"
         self.bundle_dir = ROOT / "models_bundle"
+        for local_dir in (ROOT / "var" / "state", ROOT / "var" / "uploads", ROOT / "var" / "exports", ROOT / "var" / "spool"):
+            local_dir.mkdir(parents=True, exist_ok=True)
         self.running = False
         self.tick_events = 8
         self.tick_interval_s = 0.45
@@ -643,7 +645,9 @@ class DiodeGuardAPIState:
             return chosen
 
     def stage_upload(self, content: bytes, filename: str) -> dict[str, Any]:
-        info = stage_uploaded_capture(content, filename)
+        uploads_dir = ROOT / "var" / "uploads"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        info = stage_uploaded_capture(content, filename, staging_dir=uploads_dir)
         return self.select_source("upload", custom_path=info["path"])
 
     def replay_control(self, action: str, *, step_size: int = 8) -> dict[str, Any]:
@@ -1383,20 +1387,80 @@ class DiodeGuardAPIState:
             "production_accuracy_claim": False,
         })
 
+    def get_storage_layout(self) -> dict[str, Any]:
+        """Return exact local folder & file paths used by DiodeGuard (100% local, zero cloud)."""
+        entries_spec = [
+            ("Triage Feedback", "file", self.feedback_path, "Ack / False Pos / Escalate / Open labels"),
+            ("Allowlist Rules", "file", self.allowlist_path, "Audited, reversible mute patterns"),
+            ("Live Alert Log (SHA-256)", "file", ROOT / "var" / "state" / "alerts_live.jsonl", "Append-only hash-chained live alerts"),
+            ("Uploaded Captures", "dir", ROOT / "var" / "uploads", "Locally staged PCAP/pcapng uploads"),
+            ("Live Capture Spool", "dir", ROOT / "var" / "spool", "Passive dumpcap/loopback .pcapng drops"),
+            ("Lab Corpus", "dir", ROOT / "var" / "corpus", "Heavy labeled PCAP + Suricata eve.json"),
+            ("Datasets", "dir", ROOT / "var" / "datasets", "IoT-23, CTU-13, DGA, Tranco, MAWI, CIC"),
+            ("Reports", "dir", ROOT / "var" / "reports", "Validation, ablation, stress & soak JSON"),
+            ("ML Model Bundle", "dir", self.bundle_dir, "Trained bundle.json, GBDT & eval report"),
+            ("Saved Exports", "dir", ROOT / "var" / "exports", "Advisory rule packs & filtered JSONL"),
+        ]
+        items: list[dict[str, Any]] = []
+        for label, kind, path, purpose in entries_spec:
+            exists = path.is_file() if kind == "file" else path.is_dir()
+            files_count = 0
+            size_bytes = 0
+            if kind == "file" and exists:
+                files_count = 1
+                try:
+                    size_bytes = path.stat().st_size
+                except OSError:
+                    pass
+            elif kind == "dir" and exists:
+                try:
+                    for p in path.iterdir():
+                        if p.is_file():
+                            files_count += 1
+                            size_bytes += p.stat().st_size
+                except OSError:
+                    pass
+            items.append({
+                "label": label,
+                "kind": kind,
+                "path": str(path),
+                "exists": exists,
+                "files": files_count,
+                "size_bytes": size_bytes,
+                "purpose": purpose,
+            })
+        return {
+            "root": str(ROOT),
+            "local_only": True,
+            "payload_bytes_stored": 0,
+            "items": items,
+        }
+
     def get_mitigation_pack(self, fmt: str) -> tuple[str, str, str]:
         with self.lock:
             alerts = self._enriched_alerts()
             pack = build_mitigation_rule_pack(alerts)
             key = fmt.strip().lower()
+            exports_dir = ROOT / "var" / "exports"
+            exports_dir.mkdir(parents=True, exist_ok=True)
             if key == "nftables":
-                return pack["nftables_script"], "diodeguard_advisory.nft", "text/plain"
-            if key == "iptables":
-                return pack["iptables_script"], "diodeguard_advisory_iptables.sh", "text/plain"
-            if key == "suricata":
-                return pack["suricata_rules"], "diodeguard_advisory.rules", "text/plain"
-            if key in ("winfw", "windows", "powershell"):
-                return pack["windows_firewall_ps1"], "diodeguard_advisory_fw.ps1", "text/plain"
-            raise ValueError(f"Unsupported mitigation pack format: {fmt!r}")
+                content, filename = pack["nftables_script"], "diodeguard_advisory.nft"
+            elif key == "iptables":
+                content, filename = pack["iptables_script"], "diodeguard_advisory_iptables.sh"
+            elif key == "suricata":
+                content, filename = pack["suricata_rules"], "diodeguard_advisory.rules"
+            elif key in ("winfw", "windows", "powershell"):
+                content, filename = pack["windows_firewall_ps1"], "diodeguard_advisory_fw.ps1"
+            else:
+                raise ValueError(f"Unsupported mitigation pack format: {fmt!r}")
+            try:
+                (exports_dir / filename).write_text(
+                    "# advisory_only: true | executed: false\n" + content,
+                    encoding="utf-8",
+                )
+            except OSError:
+                pass
+            return content, filename, "text/plain"
 
     def record_triage(self, *, alert_id: str, label: str, note: str = "") -> dict[str, Any]:
         with self.lock:

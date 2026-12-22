@@ -171,8 +171,15 @@ def create_app() -> FastAPI:
             search=search,
         )
         lines = [json.dumps(a, sort_keys=True, default=str) for a in res["alerts"]]
+        body = "\n".join(lines) + ("\n" if lines else "")
+        try:
+            exports_dir = ROOT / "var" / "exports"
+            exports_dir.mkdir(parents=True, exist_ok=True)
+            (exports_dir / "diodeguard_alerts_filtered.jsonl").write_text(body, encoding="utf-8")
+        except OSError:
+            pass
         return PlainTextResponse(
-            content="\n".join(lines) + ("\n" if lines else ""),
+            content=body,
             media_type="application/x-ndjson",
             headers={
                 "Content-Disposition": 'attachment; filename="diodeguard_alerts_filtered.jsonl"',
@@ -244,6 +251,10 @@ def create_app() -> FastAPI:
     @app.get("/api/benchmark")
     def api_benchmark() -> dict[str, Any]:
         return app.state.dg.get_benchmark()
+
+    @app.get("/api/storage")
+    def api_storage() -> dict[str, Any]:
+        return app.state.dg.get_storage_layout()
 
     @app.get("/api/mitigation/pack/{fmt}")
     def api_mitigation_pack(fmt: str) -> PlainTextResponse:
