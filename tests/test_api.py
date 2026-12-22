@@ -9,6 +9,8 @@ from api.server import create_app
 def _make_client(tmp_path: Path) -> TestClient:
     app = create_app()
     app.state.dg.feedback_path = tmp_path / "feedback.jsonl"
+    app.state.dg.allowlist_path = tmp_path / "allowlist.json"
+    app.state.dg.legacy_allowlist_path = tmp_path / "legacy_allowlist.json"
     return TestClient(app)
 
 
@@ -18,6 +20,7 @@ def test_health_and_safety_enforce_loopback_passive_boundary(tmp_path: Path) -> 
     assert r_h.status_code == 200
     h = r_h.json()
     assert h["bind"] == "127.0.0.1"
+    assert h["sensors"] and all(s.get("name") and s.get("detail") for s in h["sensors"])
     assert h["safety"]["passive_only"] is True
     assert h["safety"]["no_decryption"] is True
     assert h["safety"]["no_inline_enforcement"] is True
@@ -97,3 +100,89 @@ def test_replay_control_and_ml_endpoints(tmp_path: Path) -> None:
     bm = client.get("/api/benchmark").json()
     assert bm["production_accuracy_claim"] is False
     assert bm["safety"]["no_inline_enforcement"] is True
+
+
+def test_grouped_incidents_and_allowlist_mute_unmute_reversal(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    r_inc = client.get("/api/incidents", params={"tab": "all"})
+    assert r_inc.status_code == 200
+    body = r_inc.json()
+    assert body["metadata_only"] is True
+    assert body["payload_decrypted"] is False
+    assert set(body["tab_counts"].keys()) == {"actionable", "muted", "escalated", "all"}
+    if not body["incidents"]:
+        return
+
+    first = body["incidents"][0]
+    src_ip = first["src_ip"]
+    assert src_ip
+
+    # Mute pattern via allowlist endpoint -> persisted locally and tags incident muted
+    r_mute = client.post(
+        "/api/allowlist/mute",
+        json={"kind": "cidr", "value": src_ip, "threat_class": first["threat_class"], "note": "test mute"},
+    )
+    assert r_mute.status_code == 200
+    rule_id = r_mute.json()["rule"]["id"]
+    assert r_mute.json()["network_action_taken"] is False
+    assert (tmp_path / "allowlist.json").is_file()
+
+    muted_tab = client.get("/api/incidents", params={"tab": "muted"}).json()
+    assert any(i["incident_id"] == first["incident_id"] and i["triage_state"] == "muted" for i in muted_tab["incidents"])
+
+    # List & undo/delete allowlist rule -> reverses cleanly
+    al_list = client.get("/api/allowlist").json()
+    assert any(r["id"] == rule_id for r in al_list["rules"])
+    r_del = client.delete(f"/api/allowlist/{rule_id}")
+    assert r_del.status_code == 200
+    after_muted = client.get("/api/incidents", params={"tab": "muted"}).json()
+    assert not any(i["incident_id"] == first["incident_id"] and i["triage_state"] == "muted" for i in after_muted["incidents"])
+
+    # Alert detail & filtered JSONL export
+    detail = client.get(f"/api/alerts/{first['id']}")
+    assert detail.status_code == 200
+    assert detail.json()["metadata_only"] is True
+    exp = client.get("/api/alerts/export/jsonl")
+    assert exp.status_code == 200
+    assert exp.headers["x-diodeguard-metadata-only"] == "true"
+
+
+def test_traffic_flows_packets_validation_and_follow_flow(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    # Invalid filter returns filter_valid=False with helpful error
+    bad = client.get("/api/traffic", params={"filter": "unknown_field == 123"}).json()
+    assert bad["filter_valid"] is False
+    assert bad["filter_error"]
+
+    # Validate-only mode
+    val = client.get("/api/traffic", params={"filter": "tcp.dstport == 443", "validate_only": True}).json()
+    assert val["filter_valid"] is True
+    assert val["filter_hints"]
+
+    # Raw packets mode with Δt ms, protocol_hierarchy, top_conversations
+    pkts = client.get("/api/traffic", params={"mode": "packets"}).json()
+    assert pkts["mode"] == "packets"
+    assert pkts["payload_bytes_stored"] == 0
+    assert isinstance(pkts["protocol_hierarchy"], list)
+    assert isinstance(pkts["top_conversations"], list)
+    assert pkts["packets"]
+    row = pkts["packets"][0]
+    assert "delta_t_ms" in row
+    assert row["row_tag"] in {"alert", "rare", "tls", "quic", "dns", "syn", "plain"}
+    for forbidden in ("payload", "raw_payload", "raw_bytes", "hex_dump"):
+        assert forbidden not in row
+
+    # Aggregated 5-tuple flows mode
+    flows = client.get("/api/traffic", params={"mode": "flows"}).json()
+    assert flows["mode"] == "flows"
+    assert flows["payload_bytes_stored"] == 0
+
+    # Follow Flow metadata stream (zero payload)
+    fk = row["flow_key"]
+    ff = client.get(f"/api/traffic/flow/{fk}")
+    assert ff.status_code == 200
+    ff_body = ff.json()
+    assert ff_body["metadata_only"] is True
+    assert ff_body["payload_bytes_stored"] == 0
+    assert ff_body["packet_count"] >= 1
+    assert isinstance(ff_body["packet_sizes"], list)

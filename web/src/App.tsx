@@ -38,7 +38,14 @@ export function App() {
   const [search, setSearch] = useState('')
   const [cmdOpen, setCmdOpen] = useState(false)
   const [advOpen, setAdvOpen] = useState(false)
+  const [followFlowKey, setFollowFlowKey] = useState<string | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+
+  const flash = (msg: string) => {
+    setToast(msg)
+    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2400)
+  }
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
@@ -82,16 +89,29 @@ export function App() {
   const handleTriage = async (alertId: string, label: string, note = '') => {
     await api.triage(alertId, label, note)
     setOverview(await api.overview(timeWindow, multiSensorOnly))
+    flash(`Saved locally: ${label.replace('_', ' ')}`)
+  }
+
+  const handleMutePattern = async (kind: 'cidr' | 'domain' | 'port' | 'ja4', value: string, threatClass?: string | null) => {
+    await api.mutePattern({ kind, value, threat_class: threatClass || null })
+    setOverview(await api.overview(timeWindow, multiSensorOnly))
+    flash(`Muted ${kind}=${value} (reversible)`)
+  }
+
+  const handleFollowFlow = (flowKey: string) => {
+    setFollowFlowKey(flowKey)
+    setTab('traffic')
   }
 
   const toggleSev = (s: string) => {
     setSevFilters((prev) => (prev.includes(s) ? prev.filter((x) => x !== s) : [...prev, s]))
   }
 
+  // Quiet neutral when healthy; colored dot ONLY when degraded/warning.
   const statusDot = (st: string) => {
-    if (st === 'ok') return 'var(--ok)'
-    if (st === 'warn') return 'var(--warn)'
-    if (st === 'idle') return 'var(--text-3)'
+    if (st === 'warn') return 'var(--high)'
+    if (st === 'error' || st === 'down') return 'var(--crit)'
+    if (st === 'ok') return 'var(--text-3)'
     return 'var(--border-strong)'
   }
 
@@ -117,12 +137,12 @@ export function App() {
           </span>
         </div>
 
-        {/* Real Sensor Health Strip */}
+        {/* Real Sensor Health Strip (quiet neutral when healthy) */}
         <div className="hidden xl:flex items-center gap-3 text-[10.5px] mono overflow-hidden" style={{ color: 'var(--text-2)' }}>
           {(overview?.sensors || []).slice(0, 5).map((s) => (
             <span key={s.name} className="inline-flex items-center gap-1.5 whitespace-nowrap">
               <span className="w-1.5 h-1.5 rounded-full" style={{ background: statusDot(s.status) }} />
-              <strong style={{ color: 'var(--text)' }}>{s.name}</strong>
+              <strong style={{ color: s.status === 'warn' ? 'var(--high)' : 'var(--text-2)', fontWeight: 500 }}>{s.name}</strong>
               <span style={{ color: 'var(--text-3)' }}>{s.detail}</span>
             </span>
           ))}
@@ -170,6 +190,8 @@ export function App() {
                       onClick={async () => {
                         const res = await api.selectSource(src.id)
                         setOverview(res.overview)
+                        setFollowFlowKey(null)
+                        flash(`Loaded ${src.label}`)
                       }}
                       className="w-full text-left px-2 py-1.5 rounded text-[12px] cursor-pointer truncate"
                       style={{
@@ -200,6 +222,7 @@ export function App() {
                     if (f) {
                       const res = await api.uploadCapture(f)
                       setOverview(res.overview)
+                      flash(`Uploaded ${f.name}`)
                     }
                   }}
                 />
@@ -211,8 +234,9 @@ export function App() {
                 onClick={async () => {
                   try {
                     await api.replayControl('load_latest_spool')
+                    flash('Loaded latest spool')
                   } catch {
-                    // fallback if spool empty
+                    flash('No spool capture found')
                   }
                   setOverview(await api.overview(timeWindow, multiSensorOnly))
                 }}
@@ -255,7 +279,7 @@ export function App() {
             <div className="space-y-2 pt-2" style={{ borderTop: '1px solid var(--border)' }}>
               <div className="text-[10px] uppercase tracking-wider px-1" style={{ color: 'var(--text-3)' }}>Severity</div>
               <div className="flex flex-wrap gap-1">
-                {['critical', 'high', 'medium'].map((s) => {
+                {['critical', 'high', 'medium', 'low'].map((s) => {
                   const on = sevFilters.includes(s)
                   return (
                     <button
@@ -272,6 +296,20 @@ export function App() {
                 <span>Multi-sensor only</span>
                 <input type="checkbox" checked={multiSensorOnly} onChange={(e) => setMultiSensorOnly(e.target.checked)} />
               </label>
+              <div className="pt-1">
+                <div className="text-[10px] uppercase tracking-wider px-1 mb-1" style={{ color: 'var(--text-3)' }}>Time Window</div>
+                <select
+                  value={timeWindow}
+                  onChange={(e) => setTimeWindow(e.target.value)}
+                  className="dg-btn w-full px-2 py-1 text-[11px] mono outline-none"
+                  aria-label="Sidebar time window"
+                >
+                  <option value="all">All events</option>
+                  <option value="15m">Last 15m</option>
+                  <option value="5m">Last 5m</option>
+                  <option value="1m">Last 1m</option>
+                </select>
+              </div>
             </div>
           </div>
 
@@ -305,7 +343,15 @@ export function App() {
 
           <div className="flex-1 p-3.5 max-w-[1440px] w-full mx-auto">
             {tab === 'monitor' && overview && (
-              <MonitorTab data={overview} onTriage={handleTriage} timeWindow={timeWindow} onTimeWindow={setTimeWindow} />
+              <MonitorTab
+                data={overview}
+                onTriage={handleTriage}
+                onMutePattern={handleMutePattern}
+                onFollowFlow={handleFollowFlow}
+                onCopy={flash}
+                timeWindow={timeWindow}
+                onTimeWindow={setTimeWindow}
+              />
             )}
             {tab === 'alerts' && (
               <AlertsTab
@@ -314,9 +360,17 @@ export function App() {
                 timeWindow={timeWindow}
                 search={search}
                 onTriage={handleTriage}
+                onMutePattern={handleMutePattern}
+                onFollowFlow={handleFollowFlow}
+                onCopy={flash}
               />
             )}
-            {tab === 'traffic' && <TrafficTab />}
+            {tab === 'traffic' && (
+              <TrafficTab
+                initialFollowFlow={followFlowKey}
+                onClearFollowFlow={() => setFollowFlowKey(null)}
+              />
+            )}
             {tab === 'ml' && <MLTab />}
             {tab === 'benchmark' && <BenchmarkTab />}
           </div>
@@ -326,6 +380,15 @@ export function App() {
           </footer>
         </main>
       </div>
+
+      {toast && (
+        <div
+          className="fixed bottom-4 right-4 z-50 mono text-[11px] px-3 py-2 rounded shadow-lg"
+          style={{ background: 'var(--surface)', border: '1px solid var(--border-strong)', color: 'var(--text)' }}
+        >
+          {toast}
+        </div>
+      )}
 
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} onNavigate={setTab} onSearch={setSearch} />
     </div>

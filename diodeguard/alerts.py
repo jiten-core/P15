@@ -10,37 +10,92 @@ from .schema import MITRE_ATTACK, alert_to_json, validate_alert
 
 DEDUP_STATE_VERSION = 1
 
+_SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+
+
+def _severity_rank(severity: str | None) -> int:
+    return _SEVERITY_RANK.get(str(severity or "").lower(), 0)
+
 
 class AlertDeduplicator:
-    """Fixed-window suppression per deduplication key with bounded memory."""
+    """Fixed-window suppression per deduplication key with bounded memory,
+    repeat counting, first_seen/last_seen tracking, and escalation-only early re-emission."""
 
     def __init__(self, window_seconds: float = 15.0, max_keys: int = 4096):
         self.window_seconds = max(0.0, float(window_seconds))
         self.max_keys = max(1, int(max_keys))
         self._seen: OrderedDict[str, float] = OrderedDict()
+        self._meta: dict[str, dict[str, Any]] = {}
         self.suppressed = 0
+        self.escalated = 0
         self.evictions = 0
 
-    def should_suppress(self, key: str, epoch: float) -> bool:
+    def check(
+        self,
+        key: str,
+        epoch: float,
+        severity: str | None = None,
+    ) -> tuple[bool, str, dict[str, Any]]:
+        """Evaluate suppression for ``key``.
+
+        Returns ``(suppressed, status, meta)`` where ``status`` is one of
+        ``"new"``, ``"suppressed"``, or ``"escalated"`` (early re-emit when
+        severity strictly exceeds the last emitted severity within the window).
+        """
+        rank = _severity_rank(severity)
         if self.window_seconds <= 0:
-            return False
+            meta = {"first_seen": epoch, "last_seen": epoch, "repeat_count": 1, "max_severity_rank": rank}
+            return False, "new", meta
+
         self._prune(epoch - self.window_seconds)
         last_emitted = self._seen.get(key)
+        existing_meta = self._meta.get(key)
         if last_emitted is not None and epoch - last_emitted < self.window_seconds:
+            if existing_meta is None:
+                existing_meta = {
+                    "first_seen": last_emitted,
+                    "last_seen": last_emitted,
+                    "repeat_count": 1,
+                    "max_severity_rank": rank,
+                }
+            existing_meta["last_seen"] = max(float(existing_meta["last_seen"]), epoch)
+            existing_meta["repeat_count"] = int(existing_meta.get("repeat_count", 1)) + 1
+            if severity is not None and rank > int(existing_meta.get("max_severity_rank", 0)):
+                existing_meta["max_severity_rank"] = rank
+                self._meta[key] = existing_meta
+                self._seen[key] = epoch
+                self._seen.move_to_end(key)
+                self.escalated += 1
+                return False, "escalated", dict(existing_meta)
+            self._meta[key] = existing_meta
             self.suppressed += 1
-            return True
+            return True, "suppressed", dict(existing_meta)
+
+        meta = {
+            "first_seen": epoch,
+            "last_seen": epoch,
+            "repeat_count": 1,
+            "max_severity_rank": rank,
+        }
         self._seen[key] = epoch
+        self._meta[key] = meta
         self._seen.move_to_end(key)
         while len(self._seen) > self.max_keys:
-            self._seen.popitem(last=False)
+            old_key, _ = self._seen.popitem(last=False)
+            self._meta.pop(old_key, None)
             self.evictions += 1
-        return False
+        return False, "new", dict(meta)
+
+    def should_suppress(self, key: str, epoch: float, severity: str | None = None) -> bool:
+        suppressed, _status, _meta = self.check(key, epoch, severity=severity)
+        return suppressed
 
     def _prune(self, cutoff: float) -> None:
         while self._seen:
             first_key = next(iter(self._seen))
             if self._seen[first_key] < cutoff:
                 self._seen.popitem(last=False)
+                self._meta.pop(first_key, None)
             else:
                 break
 
@@ -49,6 +104,7 @@ class AlertDeduplicator:
             "window_seconds": self.window_seconds,
             "keys": len(self._seen),
             "suppressed": self.suppressed,
+            "escalated": self.escalated,
             "evictions": self.evictions,
         }
 
@@ -58,7 +114,9 @@ class AlertDeduplicator:
             "window_seconds": self.window_seconds,
             "max_keys": self.max_keys,
             "seen": [[key, epoch] for key, epoch in self._seen.items()],
+            "meta": {key: dict(val) for key, val in self._meta.items()},
             "suppressed": self.suppressed,
+            "escalated": self.escalated,
             "evictions": self.evictions,
         }
 
@@ -76,7 +134,13 @@ class AlertDeduplicator:
         for item in payload.get("seen", []):
             if isinstance(item, (list, tuple)) and len(item) == 2:
                 dedup._seen[str(item[0])] = float(item[1])
+        raw_meta = payload.get("meta")
+        if isinstance(raw_meta, dict):
+            for key, val in raw_meta.items():
+                if isinstance(val, dict):
+                    dedup._meta[str(key)] = dict(val)
         dedup.suppressed = int(payload.get("suppressed", 0))
+        dedup.escalated = int(payload.get("escalated", 0))
         dedup.evictions = int(payload.get("evictions", 0))
         return dedup
 

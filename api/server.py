@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 import sys
@@ -29,12 +30,20 @@ from api.state import DiodeGuardAPIState
 from diodeguard.safety import safety_summary
 
 WEB_DIST = ROOT / "web" / "dist"
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB
 
 
 class TriageRequest(BaseModel):
     alert_id: str = Field(..., min_length=1)
-    label: str = Field(..., pattern="^(open|acknowledged|false_positive|escalated)$")
+    label: str = Field(..., pattern="^(open|ack|acknowledged|false_positive|escalated)$")
     note: str = Field(default="", max_length=500)
+
+
+class AllowlistMuteRequest(BaseModel):
+    kind: str = Field(..., pattern="^(cidr|domain|port|ja4)$")
+    value: str = Field(..., min_length=1, max_length=256)
+    threat_class: str | None = Field(default=None, max_length=64)
+    note: str = Field(default="", max_length=300)
 
 
 class SourceSelectRequest(BaseModel):
@@ -48,17 +57,21 @@ class ReplayControlRequest(BaseModel):
 
 
 def create_app() -> FastAPI:
+    dg_state = DiodeGuardAPIState()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        if hasattr(dg_state, "live"):
+            dg_state.live.stop()
+
     app = FastAPI(
         title="DiodeGuard Passive SOC API",
         docs_url="/api/docs",
         redoc_url=None,
+        lifespan=lifespan,
     )
-    app.state.dg = DiodeGuardAPIState()
-
-    @app.on_event("shutdown")
-    def _shutdown_live() -> None:
-        if hasattr(app.state.dg, "live"):
-            app.state.dg.live.stop()
+    app.state.dg = dg_state
 
     app.add_middleware(
         CORSMiddleware,
@@ -69,7 +82,7 @@ def create_app() -> FastAPI:
             "http://localhost:8000",
         ],
         allow_credentials=False,
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Content-Type"],
     )
 
@@ -108,6 +121,24 @@ def create_app() -> FastAPI:
             multi_sensor_only=multi_sensor_only,
         )
 
+    @app.get("/api/incidents")
+    def api_incidents(
+        tab: str = Query(default="all"),
+        severity: str | None = Query(default=None),
+        threat_class: str | None = Query(default=None),
+        multi_sensor_only: bool = Query(default=False),
+        time_window: str = Query(default="all"),
+        search: str = Query(default=""),
+    ) -> dict[str, Any]:
+        return app.state.dg.get_incidents(
+            tab=tab,
+            severity=severity,
+            threat_class=threat_class,
+            multi_sensor_only=multi_sensor_only,
+            time_window=time_window,
+            search=search,
+        )
+
     @app.get("/api/alerts")
     def api_alerts(
         severity: str | None = Query(default=None),
@@ -124,12 +155,80 @@ def create_app() -> FastAPI:
             search=search,
         )
 
+    @app.get("/api/alerts/export/jsonl")
+    def api_alerts_export_jsonl(
+        severity: str | None = Query(default=None),
+        threat_class: str | None = Query(default=None),
+        multi_sensor_only: bool = Query(default=False),
+        time_window: str = Query(default="all"),
+        search: str = Query(default=""),
+    ) -> PlainTextResponse:
+        res = app.state.dg.get_alerts(
+            severity=severity,
+            threat_class=threat_class,
+            multi_sensor_only=multi_sensor_only,
+            time_window=time_window,
+            search=search,
+        )
+        lines = [json.dumps(a, sort_keys=True, default=str) for a in res["alerts"]]
+        return PlainTextResponse(
+            content="\n".join(lines) + ("\n" if lines else ""),
+            media_type="application/x-ndjson",
+            headers={
+                "Content-Disposition": 'attachment; filename="diodeguard_alerts_filtered.jsonl"',
+                "X-DiodeGuard-Metadata-Only": "true",
+            },
+        )
+
+    @app.get("/api/alerts/{alert_id:path}")
+    def api_alert_detail(alert_id: str) -> dict[str, Any]:
+        try:
+            return app.state.dg.get_alert_detail(alert_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/allowlist")
+    def api_allowlist() -> dict[str, Any]:
+        return app.state.dg.get_allowlist()
+
+    @app.post("/api/allowlist/mute")
+    def api_allowlist_mute(req: AllowlistMuteRequest) -> dict[str, Any]:
+        try:
+            return app.state.dg.mute_pattern(
+                kind=req.kind,
+                value=req.value,
+                threat_class=req.threat_class,
+                note=req.note,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/allowlist/{rule_id}")
+    def api_allowlist_delete(rule_id: str) -> dict[str, Any]:
+        try:
+            return app.state.dg.delete_allowlist_rule(rule_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     @app.get("/api/traffic")
     def api_traffic(
         display_filter: str = Query(default=""),
+        filter_alias: str | None = Query(default=None, alias="filter"),
+        mode: str = Query(default="packets"),
+        validate_only: bool = Query(default=False),
         limit: int = Query(default=200, ge=1, le=1000),
     ) -> dict[str, Any]:
-        return app.state.dg.get_traffic(display_filter=display_filter, limit=limit)
+        expr = filter_alias if filter_alias is not None else display_filter
+        return app.state.dg.get_traffic(
+            display_filter=expr,
+            mode=mode,
+            limit=limit,
+            validate_only=validate_only,
+        )
+
+    @app.get("/api/traffic/flow/{flow_key:path}")
+    def api_traffic_flow(flow_key: str) -> dict[str, Any]:
+        return app.state.dg.get_flow_stream(flow_key)
 
     @app.get("/api/ml")
     def api_ml() -> dict[str, Any]:
@@ -188,8 +287,8 @@ def create_app() -> FastAPI:
     @app.post("/api/source/upload")
     async def api_source_upload(file: UploadFile = File(...)) -> dict[str, Any]:
         raw = await file.read()
-        if len(raw) > 50 * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="Capture exceeds 50 MB local upload cap.")
+        if len(raw) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Capture exceeds 100 MiB local upload cap.")
         try:
             chosen = app.state.dg.stage_upload(raw, file.filename or "upload.pcap")
             return {"ok": True, "source": chosen, "overview": app.state.dg.get_overview()}

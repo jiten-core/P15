@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, fields
 from math import log2
 from typing import Any
 
+from .flow_agg import is_pure_ack
 from .schema import parse_timestamp
 from .sketches import (
     DEFAULT_SKETCH_BITS,
@@ -295,7 +296,9 @@ class RollingFeatures:
         dns_cutoff = self._retention_cutoff(max_dns_window)
         dest_cutoff = self._retention_cutoff(global_window)
 
-        # Pair / beacon state
+        pure_ack = is_pure_ack(event)
+
+        # Pair / beacon state (ignore pure TCP ACK chatter for periodicity)
         pair_state = self._bounds(
             self.by_pair, pair_key,
             lambda: {"times": deque(maxlen=self.config.max_pair_history),
@@ -305,9 +308,10 @@ class RollingFeatures:
             ts, self.ttl_seconds,
         )
         pair_state["first_seen"] = min(float(pair_state.get("first_seen", ts)), ts)
-        self._bounded_append(pair_state["times"], ts)
-        self._bounded_append(pair_state["bytes_out"], event.get("bytes_out"))
-        self._bounded_append(pair_state["packets"], event.get("packets"))
+        if not pure_ack:
+            self._bounded_append(pair_state["times"], ts)
+            self._bounded_append(pair_state["bytes_out"], event.get("bytes_out"))
+            self._bounded_append(pair_state["packets"], event.get("packets"))
 
         # Source state (scan fan-out + exfil windows + baseline deviation)
         source_state = self._bounds(
@@ -348,6 +352,7 @@ class RollingFeatures:
             "duration_ms": event.get("duration_ms"),
             "connection_outcome": event.get("connection_outcome"),
             "protocol": event.get("protocol"),
+            "pure_ack": pure_ack,
         })
         if source_cutoff is not None:
             self._prune_records(source_state["records"], source_cutoff)
@@ -693,6 +698,8 @@ class RollingFeatures:
             outcome_total = 0
             failures = 0
             for row in rows:
+                if row.get("pure_ack"):
+                    continue
                 dst_value = row.get("dst_ip")
                 if dst_value is not None:
                     hosts.add(dst_value)

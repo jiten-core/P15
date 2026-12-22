@@ -28,13 +28,22 @@ export interface ThreatCard {
 
 export interface AlertItem {
   id: string
+  incident_id?: string
   feedback_key: string
   timestamp: string
+  first_seen?: string
+  last_seen?: string
+  duration_s?: number
+  repeat_count?: number
+  alert_count?: number
+  alert_ids?: string[]
   flow_id: string
+  flow_key?: string
   threat_class: string
   short_class: string
   mitre_attack: string
   severity: string
+  highest_severity?: string
   confidence: number
   confidence_semantics?: string
   detector_id: string
@@ -44,14 +53,20 @@ export interface AlertItem {
   dst_ip?: string
   src_port?: number | null
   dst_port?: number | null
+  query_name?: string | null
   tls_fingerprint?: string | null
   tls_ja4?: string | null
   tls_ja3s?: string | null
   sensor_badge: string
+  sensor_sources?: string[]
+  tool_agreement_count?: number
   multi_sensor_confirmed: boolean
   policy_status?: string
-  policy_reason?: string
+  policy_reason?: string | null
+  muted_reason?: string | null
+  muted_rule_id?: string | null
   triage_status: string
+  triage_state?: string
   triage_note?: string
   deduplication_status?: string
   deduplication_key?: string
@@ -65,6 +80,37 @@ export interface AlertItem {
     suggested_suricata: string
     suggested_windows_firewall: string
   }
+}
+
+export interface IncidentsResponse {
+  tab: string
+  tab_counts: {
+    actionable: number
+    muted: number
+    escalated: number
+    all: number
+  }
+  count: number
+  total_alerts: number
+  incidents: AlertItem[]
+  metadata_only: boolean
+  payload_decrypted: boolean
+}
+
+export interface AllowlistRule {
+  id: string
+  kind: 'cidr' | 'domain' | 'port' | 'ja4' | string
+  value: string
+  threat_class?: string | null
+  note?: string
+  created_at?: string
+}
+
+export interface AllowlistResponse {
+  path: string
+  rules: AllowlistRule[]
+  count: number
+  network_action_taken: boolean
 }
 
 export interface OverviewResponse {
@@ -87,6 +133,7 @@ export interface OverviewResponse {
     parse_errors: number
     dropped_events: number
     active_alerts: number
+    active_incidents?: number
     total_alerts: number
     multi_sensor_confirmed: number
     dedup_suppressed: number
@@ -123,6 +170,7 @@ export interface PacketRow {
   index: number
   timestamp: string
   flow_id: string
+  flow_key?: string
   protocol: string
   src_ip: string
   src_port: number | null
@@ -131,12 +179,21 @@ export interface PacketRow {
   bytes_out: number | null
   bytes_in: number | null
   packets: number | null
+  delta_t_ms?: number
+  duration_ms?: number | null
+  tcp_flags?: string | null
+  syn_ratio?: number | null
   query_name?: string | null
+  record_type?: string | null
   tls_version?: string | null
+  tls_sni?: string | null
   tls_ja4?: string | null
   tls_fingerprint?: string | null
   tls_ja3s?: string | null
   alerts: number
+  row_tag?: 'alert' | 'rare' | 'tls' | 'quic' | 'dns' | 'syn' | 'plain' | string
+  info_summary?: string
+  packet_sizes?: number[]
   dissection: {
     frame: Record<string, unknown>
     network: Record<string, unknown>
@@ -146,14 +203,69 @@ export interface PacketRow {
   }
 }
 
+export interface ProtocolHierarchyItem {
+  protocol: string
+  count: number
+  pct: number
+}
+
+export interface ConversationItem {
+  flow_key: string
+  src_ip: string
+  dst_ip: string
+  src_port: number | null
+  dst_port: number | null
+  protocol: string
+  packets: number
+  bytes_out: number
+  bytes_in: number
+  alerts: number
+}
+
 export interface TrafficResponse {
+  mode?: 'packets' | 'flows' | string
   format_label: string
   total_events: number
   matched_events: number
   display_filter: string
+  filter_valid?: boolean
+  filter_error?: string | null
+  filter_hints?: string[]
+  protocol_hierarchy?: ProtocolHierarchyItem[]
+  top_conversations?: ConversationItem[]
   summary: Record<string, unknown>
   top_destinations: Record<string, unknown>[]
   packets: PacketRow[]
+  metadata_only: boolean
+  payload_decrypted: boolean
+  payload_bytes_stored: number
+}
+
+export interface FlowStreamResponse {
+  flow_key: string
+  packet_count: number
+  total_bytes_out: number
+  total_bytes_in: number
+  packet_sizes: number[]
+  stream: {
+    seq: number
+    timestamp: string
+    flow_id: string
+    src_ip: string
+    src_port: number | null
+    dst_ip: string
+    dst_port: number | null
+    protocol: string
+    tcp_flags?: string | null
+    bytes_out: number | null
+    bytes_in: number | null
+    delta_t_ms: number
+    tls_ja4?: string | null
+    tls_version?: string | null
+    query_name?: string | null
+    info_summary?: string
+    alerts: number
+  }[]
   metadata_only: boolean
   payload_decrypted: boolean
   payload_bytes_stored: number

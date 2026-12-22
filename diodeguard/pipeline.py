@@ -254,10 +254,15 @@ class StreamPipeline:
         emitted: list[dict[str, Any]] = []
         for detection in detections:
             alert = self._build_alert(event, features, detection)
-            if self.deduplicator.should_suppress(alert.deduplication_key, event.epoch):
+            suppressed, dedup_status, dedup_meta = self.deduplicator.check(
+                alert.deduplication_key, event.epoch, severity=alert.severity
+            )
+            if suppressed:
                 self.metrics.alerts_suppressed += 1
                 continue
+            alert.deduplication_status = dedup_status
             payload = alert.to_dict()
+            payload["repeat_count"] = int(dedup_meta.get("repeat_count", 1))
             validate_alert(payload)
             emitted.append(payload)
             self.metrics.alerts_emitted += 1

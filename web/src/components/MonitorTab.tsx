@@ -9,25 +9,28 @@ import {
   YAxis,
   CartesianGrid,
 } from 'recharts'
-import { Download, ShieldCheck } from 'lucide-react'
-import { severityColor, shortTime } from '../api'
+import { Copy, Download, EyeOff, GitCommitHorizontal, ShieldCheck } from 'lucide-react'
+import { fmtDuration, severityColor, shortTime } from '../api'
 import type { AlertItem, OverviewResponse } from '../types'
 import { Sparkline } from './Sparkline'
 
 interface Props {
   data: OverviewResponse
   onTriage: (alertId: string, label: string) => Promise<void>
+  onMutePattern: (kind: 'cidr' | 'domain' | 'port' | 'ja4', value: string, threatClass?: string | null) => Promise<void>
+  onFollowFlow: (flowKey: string) => void
+  onCopy: (msg: string) => void
   timeWindow: string
   onTimeWindow: (w: string) => void
 }
 
-export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) {
+export function MonitorTab({ data, onTriage, onMutePattern, onFollowFlow, onCopy, timeWindow, onTimeWindow }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [triageBusy, setTriageBusy] = useState(false)
 
   const k = data.kpis
   const inc: AlertItem | null =
-    (selectedId ? data.consensus_feed.find((a) => a.id === selectedId) : null) ||
+    (selectedId ? data.consensus_feed.find((a) => (a.incident_id || a.id) === selectedId || a.id === selectedId) : null) ||
     data.selected_incident
 
   // Bucket traffic curve + aligned bottom alert-count bars (zero floating scatter confetti).
@@ -53,7 +56,6 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
     const aLbl = shortTime(a.timestamp)
     let target = bucketMap.get(aLbl)
     if (!target && rateKeys.length > 0) {
-      // Snap alert to nearest traffic-rate bucket on the x-axis.
       let best = rateKeys[0]
       let bestDist = Math.abs(best.epoch - aEp)
       for (const rk of rateKeys) {
@@ -91,6 +93,39 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
     }
   }
 
+  const doMute = async () => {
+    if (!inc) return
+    setTriageBusy(true)
+    try {
+      if (inc.tls_ja4) {
+        await onMutePattern('ja4', inc.tls_ja4, inc.threat_class)
+      } else if (inc.query_name) {
+        await onMutePattern('domain', inc.query_name, inc.threat_class)
+      } else if (inc.src_ip) {
+        await onMutePattern('cidr', inc.src_ip, inc.threat_class)
+      }
+    } finally {
+      setTriageBusy(false)
+    }
+  }
+
+  const copyRule = async (fmt: 'nftables' | 'iptables' | 'suricata' | 'winfw') => {
+    if (!inc?.advisory_mitigation) return
+    const text = {
+      nftables: inc.advisory_mitigation.suggested_nftables,
+      iptables: inc.advisory_mitigation.suggested_iptables,
+      suricata: inc.advisory_mitigation.suggested_suricata,
+      winfw: inc.advisory_mitigation.suggested_windows_firewall,
+    }[fmt]
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(`# advisory_only: true | executed: false\n${text}`)
+      onCopy(`Copied advisory ${fmt} rule`)
+    } catch {
+      onCopy(`Copy unavailable — use download`)
+    }
+  }
+
   return (
     <div className="space-y-3">
       {/* 5-Card KPI Row */}
@@ -108,12 +143,12 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
         <KpiCard
           label="ACTIVE ALERTS"
           value={k.active_alerts.toLocaleString()}
-          sub={`${k.multi_sensor_confirmed} multi-sensor · ${k.dedup_suppressed} suppressed`}
+          sub={`${k.active_incidents ?? data.consensus_feed.length} incidents · ${k.dedup_suppressed} suppressed`}
         />
         <KpiCard
           label="FALSE-POS GUARD"
           value={k.allowlist_rules > 0 ? 'Allowlist ON' : 'Baseline ON'}
-          sub={`Baseline ${k.baseline_state} · ${k.policy_muted} muted`}
+          sub={`${k.allowlist_rules} rules · ${k.policy_muted} muted · ${k.baseline_state}`}
         />
         <KpiCard
           label="P95 LATENCY"
@@ -122,16 +157,17 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
         />
       </div>
 
-      {/* Middle Row: Combined Timeline | Multi-Sensor Consensus Feed */}
+      {/* Middle Row: Combined Timeline | Grouped Incidents Consensus Feed */}
       <div className="grid grid-cols-1 lg:grid-cols-[1.45fr_1fr] gap-2.5">
         <div className="dg-card p-3.5 flex flex-col">
           <div className="flex items-center justify-between mb-2">
             <div>
               <div className="text-[13px] font-semibold">Live Alert &amp; Traffic Timeline</div>
               <div className="flex items-center gap-3 mt-0.5 text-[11px]" style={{ color: 'var(--text-3)' }}>
-                <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full inline-block" style={{ background: 'var(--crit)' }} />Critical</span>
-                <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full inline-block" style={{ background: 'var(--high)' }} />High</span>
-                <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full inline-block" style={{ background: 'var(--med)' }} />Medium</span>
+                <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-sm inline-block" style={{ background: 'var(--crit)' }} />Critical</span>
+                <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-sm inline-block" style={{ background: 'var(--high)' }} />High</span>
+                <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-sm inline-block" style={{ background: 'var(--med)' }} />Medium</span>
+                <span className="hidden sm:inline mono text-[10px]">Stacked alerts / traffic rate</span>
               </div>
             </div>
             <select
@@ -153,7 +189,6 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
                   <CartesianGrid stroke="var(--grid)" vertical={false} />
                   <XAxis dataKey="label" tick={{ fill: 'var(--text-3)', fontSize: 10 }} axisLine={{ stroke: 'var(--border)' }} tickLine={false} minTickGap={28} />
                   <YAxis yAxisId="rate" tick={{ fill: 'var(--text-3)', fontSize: 10 }} axisLine={false} tickLine={false} />
-                  {/* Scale secondary axis up 4x so alert histogram bars sit cleanly in bottom 25% strip */}
                   <YAxis yAxisId="alerts" orientation="right" hide domain={[0, maxAlertStack * 4]} />
                   <Tooltip
                     content={({ active, payload }) => {
@@ -205,7 +240,10 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
         </div>
 
         <div className="dg-card p-3.5 flex flex-col">
-          <div className="text-[13px] font-semibold">Multi-Sensor Consensus Feed</div>
+          <div className="flex items-center justify-between mb-0.5">
+            <div className="text-[13px] font-semibold">Grouped Incidents Consensus</div>
+            <span className="mono text-[10px]" style={{ color: 'var(--text-3)' }}>{data.consensus_feed.length} groups</span>
+          </div>
           <div className="text-[11px] mb-2" style={{ color: 'var(--text-3)' }}>
             DG = DiodeGuard · Z = Zeek · S = Suricata
           </div>
@@ -213,27 +251,44 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
             <table className="w-full text-[11.5px] border-collapse">
               <thead>
                 <tr className="text-left text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-3)', borderBottom: '1px solid var(--border)' }}>
-                  <th className="py-1.5 pr-2 font-medium">Time</th>
-                  <th className="py-1.5 pr-2 font-medium">Class</th>
+                  <th className="py-1.5 pr-2 font-medium">Last</th>
+                  <th className="py-1.5 pr-2 font-medium">Incident</th>
+                  <th className="py-1.5 pr-2 font-medium">Dur</th>
                   <th className="py-1.5 pr-2 font-medium">Sensors</th>
-                  <th className="py-1.5 pr-2 font-medium text-right">Sev</th>
+                  <th className="py-1.5 font-medium text-right">Sev</th>
                 </tr>
               </thead>
               <tbody>
                 {data.consensus_feed.slice(0, 7).map((a) => {
-                  const active = inc?.id === a.id
+                  const key = a.incident_id || a.id
+                  const active = (inc?.incident_id || inc?.id) === key
+                  const repCount = Number(a.repeat_count || a.alert_count || 1)
                   return (
                     <tr
-                      key={a.id}
-                      onClick={() => setSelectedId(a.id)}
+                      key={key}
+                      onClick={() => setSelectedId(key)}
                       className="cursor-pointer transition-colors"
                       style={{
                         borderBottom: '1px solid var(--border)',
                         background: active ? 'var(--surface-2)' : 'transparent',
+                        opacity: a.triage_state === 'muted' ? 0.55 : 1,
                       }}
                     >
-                      <td className="py-1.5 pr-2 mono whitespace-nowrap" style={{ color: 'var(--text-2)' }}>{shortTime(a.timestamp)}</td>
-                      <td className="py-1.5 pr-2 mono whitespace-nowrap" title={a.threat_class}>{a.short_class}</td>
+                      <td className="py-1.5 pr-2 mono whitespace-nowrap" style={{ color: 'var(--text-2)' }}>{shortTime(a.last_seen || a.timestamp)}</td>
+                      <td className="py-1.5 pr-2 mono whitespace-nowrap" title={a.threat_class}>
+                        {a.short_class}
+                        {repCount > 1 && (
+                          <span
+                            className="ml-1 text-[9.5px] px-1 rounded"
+                            style={{ background: 'var(--surface-2)', border: '1px solid var(--border-strong)', color: 'var(--text-2)' }}
+                          >
+                            ×{repCount}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-1.5 pr-2 mono text-[10.5px] whitespace-nowrap" style={{ color: 'var(--text-3)' }}>
+                        {fmtDuration(a.duration_s)}
+                      </td>
                       <td className="py-1.5 pr-2 whitespace-nowrap">
                         <span
                           className="mono px-1.5 py-0.5 rounded text-[10px]"
@@ -246,10 +301,10 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
                           {a.sensor_badge}
                         </span>
                       </td>
-                      <td className="py-1.5 pr-2 text-right whitespace-nowrap">
+                      <td className="py-1.5 text-right whitespace-nowrap">
                         <span className="inline-flex items-center gap-1 mono text-[10px] uppercase">
-                          <span className="w-1.5 h-1.5 rounded-full" style={{ background: severityColor(a.severity) }} />
-                          {a.severity === 'critical' ? 'CRIT' : a.severity === 'medium' ? 'MED' : a.severity.toUpperCase()}
+                          <span className="w-1.5 h-1.5 rounded-full" style={{ background: severityColor(a.highest_severity || a.severity) }} />
+                          {(a.highest_severity || a.severity) === 'critical' ? 'CRIT' : (a.highest_severity || a.severity) === 'medium' ? 'MED' : (a.highest_severity || a.severity).toUpperCase()}
                         </span>
                       </td>
                     </tr>
@@ -257,8 +312,8 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
                 })}
                 {data.consensus_feed.length === 0 && (
                   <tr>
-                    <td colSpan={4} className="py-8 text-center text-[12px]" style={{ color: 'var(--text-3)' }}>
-                      No alerts match current filters.
+                    <td colSpan={5} className="py-8 text-center text-[12px]" style={{ color: 'var(--text-3)' }}>
+                      No incidents match current filters.
                     </td>
                   </tr>
                 )}
@@ -296,8 +351,19 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
 
         <div className="dg-card p-3.5 flex flex-col justify-between">
           <div>
-            <div className="flex items-center gap-1.5 text-[13px] font-semibold mb-1.5">
-              <ShieldCheck size={14} /> Selected Incident · Advisory Action
+            <div className="flex items-center justify-between mb-1.5">
+              <div className="flex items-center gap-1.5 text-[13px] font-semibold">
+                <ShieldCheck size={14} /> Selected Incident · Advisory Action
+              </div>
+              {inc && (
+                <button
+                  onClick={() => onFollowFlow(inc.flow_key || inc.flow_id)}
+                  className="dg-btn px-2 py-0.5 text-[10.5px] mono inline-flex items-center gap-1 cursor-pointer"
+                  title="Open Flow Metadata Stream in Traffic & Captures"
+                >
+                  <GitCommitHorizontal size={11} /> Follow Flow
+                </button>
+              )}
             </div>
             {inc ? (
               <>
@@ -306,10 +372,10 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
                 </div>
                 <div className="text-[11px] mb-2" style={{ color: 'var(--text-3)' }}>
                   <span className="inline-flex items-center gap-1 mr-1.5">
-                    <span className="w-1.5 h-1.5 rounded-full" style={{ background: severityColor(inc.severity) }} />
+                    <span className="w-1.5 h-1.5 rounded-full" style={{ background: severityColor(inc.highest_severity || inc.severity) }} />
                     <strong style={{ color: 'var(--text)' }}>{inc.threat_class}</strong>
                   </span>
-                  · flow <span className="mono">{inc.flow_id}</span> · triage: <span className="mono">{inc.triage_status}</span>
+                  · ×{inc.repeat_count || inc.alert_count || 1} ({fmtDuration(inc.duration_s)}) · state: <span className="mono">{inc.triage_state || inc.triage_status}</span>
                 </div>
                 <div className="flex flex-wrap gap-1 mb-2.5">
                   <span className="mono text-[10px] px-1.5 py-0.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-2)' }}>
@@ -334,10 +400,13 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
                     METADATA ONLY · NOT DECRYPTED
                   </span>
                 </div>
-                <div className="grid grid-cols-3 gap-1.5 mb-2.5">
-                  <button disabled={triageBusy} onClick={() => doTriage('acknowledged')} className="dg-btn py-1.5 text-[11.5px] font-medium cursor-pointer">Ack</button>
-                  <button disabled={triageBusy} onClick={() => doTriage('false_positive')} className="dg-btn py-1.5 text-[11.5px] font-medium cursor-pointer">False Pos</button>
-                  <button disabled={triageBusy} onClick={() => doTriage('escalated')} className="dg-btn py-1.5 text-[11.5px] font-medium cursor-pointer">Escalate</button>
+                <div className="grid grid-cols-4 gap-1.5 mb-2.5">
+                  <button disabled={triageBusy} onClick={() => doTriage('acknowledged')} className="dg-btn py-1.5 text-[11px] font-medium cursor-pointer">Ack</button>
+                  <button disabled={triageBusy} onClick={() => doTriage('false_positive')} className="dg-btn py-1.5 text-[11px] font-medium cursor-pointer">False Pos</button>
+                  <button disabled={triageBusy} onClick={() => doTriage('escalated')} className="dg-btn py-1.5 text-[11px] font-medium cursor-pointer">Escalate</button>
+                  <button disabled={triageBusy} onClick={doMute} className="dg-btn py-1.5 text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer" title="Add audited, reversible allowlist rule">
+                    <EyeOff size={11} /> Mute
+                  </button>
                 </div>
               </>
             ) : (
@@ -350,16 +419,26 @@ export function MonitorTab({ data, onTriage, timeWindow, onTimeWindow }: Props) 
             <div className="text-[10.5px] mb-1.5" style={{ color: 'var(--text-3)' }}>
               Offline Mitigation Pack (advisory_only: true · executed: false)
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-2 xl:grid-cols-4 gap-1.5">
               {(['nftables', 'iptables', 'suricata', 'winfw'] as const).map((fmt) => (
-                <a
-                  key={fmt}
-                  href={`/api/mitigation/pack/${fmt}`}
-                  className="dg-btn px-2 py-1 text-[11px] flex items-center justify-center gap-1 no-underline"
-                >
-                  <Download size={11} />
-                  {fmt === 'suricata' ? 'Suricata' : fmt === 'winfw' ? 'WinFW' : fmt}
-                </a>
+                <div key={fmt} className="flex items-center gap-0.5">
+                  <a
+                    href={`/api/mitigation/pack/${fmt}`}
+                    className="dg-btn flex-1 px-1.5 py-1 text-[10.5px] flex items-center justify-center gap-1 no-underline"
+                    title={`Download ${fmt} advisory pack`}
+                  >
+                    <Download size={10} />
+                    {fmt === 'suricata' ? 'Suricata' : fmt === 'winfw' ? 'WinFW' : fmt}
+                  </a>
+                  <button
+                    onClick={() => copyRule(fmt)}
+                    className="dg-btn px-1.5 py-1 text-[10.5px] cursor-pointer"
+                    title={`Copy ${fmt} rule snippet`}
+                    aria-label={`Copy ${fmt} rule`}
+                  >
+                    <Copy size={10} />
+                  </button>
+                </div>
               ))}
             </div>
           </div>

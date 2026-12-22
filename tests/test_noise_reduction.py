@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+from diodeguard.alerts import AlertDeduplicator
+from diodeguard.flow_agg import StreamingFlowAggregator, aggregate_events_to_flows, is_pure_ack
+from diodeguard.pipeline import PipelineConfig, StreamPipeline
+
+
+def _ts(sec: int) -> str:
+    m, s = divmod(sec, 60)
+    return f"2026-12-22T10:{m:02d}:{s:02d}Z"
+
+
+def test_flow_aggregator_groups_5tuple_and_flushes_on_fin_and_idle():
+    agg = StreamingFlowAggregator(idle_timeout_s=15.0, max_flows=16)
+    e1 = {
+        "timestamp": _ts(0), "flow_id": "p1", "src_ip": "10.0.0.1", "dst_ip": "93.184.216.34",
+        "src_port": 51000, "dst_port": 443, "protocol": "TCP", "bytes_out": 60, "packets": 1,
+        "tcp_flags": "SYN", "tls_ja4": "t13d1516h2_aabb_ccdd",
+    }
+    e2 = {
+        "timestamp": _ts(1), "flow_id": "p2", "src_ip": "10.0.0.1", "dst_ip": "93.184.216.34",
+        "src_port": 51000, "dst_port": 443, "protocol": "TCP", "bytes_out": 1200, "packets": 1,
+        "tcp_flags": "PSH,ACK",
+    }
+    e3 = {
+        "timestamp": _ts(2), "flow_id": "p3", "src_ip": "10.0.0.1", "dst_ip": "93.184.216.34",
+        "src_port": 51000, "dst_port": 443, "protocol": "TCP", "bytes_out": 52, "packets": 1,
+        "tcp_flags": "FIN,ACK",
+    }
+    assert agg.add(e1) == []
+    assert agg.add(e2) == []
+    flushed = agg.add(e3)
+    assert len(flushed) == 1
+    f = flushed[0]
+    assert f["packets"] == 3
+    assert f["bytes_out"] == 1312.0
+    assert f["bytes_in"] is None
+    assert f["duration_ms"] == 2000.0
+    assert f["tls_ja4"] == "t13d1516h2_aabb_ccdd"
+    assert f["interarrival_ms"] == [1000.0, 1000.0]
+    assert "SYN" in f["tcp_flags"] and "FIN" in f["tcp_flags"]
+
+    # Idle timeout flush
+    agg.add({**e1, "src_port": 52000, "timestamp": _ts(10)})
+    idle_flushed = agg.add({**e1, "src_port": 53000, "timestamp": _ts(30)})
+    assert len(idle_flushed) == 1
+    assert idle_flushed[0]["src_port"] == 52000
+
+    # Batch helper keeps zero payloads
+    flows = aggregate_events_to_flows([e1, e2, e3])
+    assert len(flows) == 1
+    assert "payload" not in flows[0]
+
+
+def test_pure_ack_packets_do_not_trigger_scan_or_beacon_alerts():
+    assert is_pure_ack({"protocol": "TCP", "tcp_flags": "ACK"}) is True
+    assert is_pure_ack({"protocol": "TCP", "tcp_flags": "SYN,ACK"}) is False
+    assert is_pure_ack({"protocol": "TCP", "tcp_flags": "PSH,ACK"}) is False
+    assert is_pure_ack({"protocol": "UDP", "tcp_flags": "ACK"}) is False
+
+    pipe = StreamPipeline(config=PipelineConfig(suppression_seconds=0.0))
+    alerts = []
+    # 30 pure ACK packets across 30 distinct hosts/ports should NOT trigger scan fan-out.
+    for i in range(30):
+        alerts.extend(pipe.process({
+            "timestamp": _ts(i), "flow_id": f"ack-scan-{i}",
+            "src_ip": "10.0.0.5", "dst_ip": f"198.51.100.{i + 1}",
+            "src_port": 443, "dst_port": 50000 + i, "protocol": "TCP",
+            "bytes_out": 52, "packets": 1, "tcp_flags": "ACK",
+        }))
+    assert [a for a in alerts if a["threat_class"] == "reconnaissance"] == []
+
+    # 8 perfectly periodic pure ACK packets should NOT trigger C2 beacon.
+    for i in range(8):
+        alerts.extend(pipe.process({
+            "timestamp": _ts(i * 10), "flow_id": f"ack-b-{i}",
+            "src_ip": "10.0.0.9", "dst_ip": "198.51.100.9",
+            "src_port": 51000, "dst_port": 443, "protocol": "TCP",
+            "bytes_out": 52, "packets": 1, "tcp_flags": "ACK",
+        }))
+    assert [a for a in alerts if a["threat_class"] == "c2_beaconing"] == []
+
+
+def test_single_source_https_download_suppressed_as_ddos():
+    pipe = StreamPipeline(config=PipelineConfig(suppression_seconds=0.0))
+    alerts = []
+    for i in range(40):
+        alerts.extend(pipe.process({
+            "timestamp": f"2026-12-22T10:00:00.{i * 20:03d}Z",
+            "flow_id": f"dl-{i}",
+            "src_ip": "10.0.0.10", "dst_ip": "93.184.216.34",
+            "src_port": 54321, "dst_port": 443, "protocol": "TCP",
+            "bytes_out": 1400, "packets": 1, "syn": False, "tcp_flags": "PSH,ACK",
+        }))
+    assert [a for a in alerts if a["threat_class"] == "ddos"] == []
+
+
+def test_deduplicator_tracks_repeat_count_and_reemits_only_on_escalation():
+    dedup = AlertDeduplicator(window_seconds=120.0, max_keys=64)
+    sup, st, meta = dedup.check("k1", 100.0, severity="medium")
+    assert (sup, st, meta["repeat_count"]) == (False, "new", 1)
+
+    sup, st, meta = dedup.check("k1", 110.0, severity="medium")
+    assert (sup, st, meta["repeat_count"]) == (True, "suppressed", 2)
+
+    sup, st, meta = dedup.check("k1", 120.0, severity="low")
+    assert (sup, st, meta["repeat_count"]) == (True, "suppressed", 3)
+
+    # Escalation medium -> high MUST re-emit immediately inside the 120s window.
+    sup, st, meta = dedup.check("k1", 130.0, severity="high")
+    assert (sup, st, meta["repeat_count"]) == (False, "escalated", 4)
+
+    # Same high severity within window suppresses again.
+    sup, st, meta = dedup.check("k1", 140.0, severity="high")
+    assert (sup, st, meta["repeat_count"]) == (True, "suppressed", 5)
+
+    # Escalation high -> critical re-emits again.
+    sup, st, meta = dedup.check("k1", 150.0, severity="critical")
+    assert (sup, st, meta["repeat_count"]) == (False, "escalated", 6)
+
+    # Serialization round-trip preserves repeat meta & escalated counter.
+    restored = AlertDeduplicator.from_payload(dedup.to_payload())
+    assert restored.escalated == 2
+    assert restored.suppressed == 3
+    sup, st, meta = restored.check("k1", 160.0, severity="critical")
+    assert (sup, st, meta["repeat_count"]) == (True, "suppressed", 7)

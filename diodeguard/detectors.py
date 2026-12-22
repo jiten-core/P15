@@ -93,10 +93,18 @@ class DDoSRollingDetector(Detector):
             and amp_like
             and (flows_per_sec >= 15.0 or bytes_per_sec >= 100_000.0)
         )
+        long_window_flows = ((f.get("ddos_windows") or {}).get("60s") or {}).get("flows") or event_count
+        baseline_warmed = long_window_flows >= 6 or unique_sources >= 10
         broad_source_burst = event_count >= 30 and unique_sources >= 20
+        single_source_tcp = (
+            not udp_dominant
+            and burst_sources <= 1
+            and syn_ratio < 0.5
+        )
         rate_spike = (
-            flows_per_sec >= 20.0
-            and (rate_change is None or rate_change >= 3.0)
+            not single_source_tcp
+            and flows_per_sec >= 20.0
+            and (rate_change is None or (baseline_warmed and rate_change >= 3.0))
             and (
                 burst_sources >= 3
                 or syn_ratio >= 0.5

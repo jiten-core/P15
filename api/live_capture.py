@@ -131,7 +131,7 @@ class LiveCaptureStream:
 
     def _reset_state(self) -> None:
         self.pipeline = StreamPipeline(
-            config=PipelineConfig(source_id="live-network", suppression_seconds=15.0)
+            config=PipelineConfig(source_id="live-network", suppression_seconds=60.0)
         )
         self.history: deque[dict[str, Any]] = deque(maxlen=self.max_history)
         self.alerts: deque[dict[str, Any]] = deque(maxlen=300)
@@ -198,6 +198,10 @@ class LiveCaptureStream:
             "-e", "frame.len",
             "-e", "_ws.col.Protocol",
             "-e", "tcp.flags.syn",
+            "-e", "tcp.flags.ack",
+            "-e", "tcp.flags.fin",
+            "-e", "tcp.flags.reset",
+            "-e", "tcp.flags.push",
             "-e", "dns.qry.name",
             "-e", "dns.qry.type",
             "-e", "tls.handshake.extensions_server_name",
@@ -245,10 +249,24 @@ class LiveCaptureStream:
             except ValueError:
                 frame_len = 0.0
             proto = (parts[10] or "IP").strip().upper()
-            syn_flag = parts[11].strip() in ("1", "True", "true") if len(parts) > 11 else False
-            dns_q = parts[12].split(",")[0].strip() if len(parts) > 12 and parts[12].strip() else None
-            dns_t = parts[13].split(",")[0].strip() if len(parts) > 13 and parts[13].strip() else None
-            tls_sni = parts[14].split(",")[0].strip() if len(parts) > 14 and parts[14].strip() else None
+            def _flag_on(idx: int) -> bool:
+                return len(parts) > idx and parts[idx].strip() in ("1", "True", "true")
+
+            syn_flag = _flag_on(11)
+            ack_flag = _flag_on(12)
+            fin_flag = _flag_on(13)
+            rst_flag = _flag_on(14)
+            psh_flag = _flag_on(15)
+            flag_list = [
+                name for name, on in (
+                    ("SYN", syn_flag), ("ACK", ack_flag), ("FIN", fin_flag),
+                    ("RST", rst_flag), ("PSH", psh_flag),
+                ) if on
+            ]
+            tcp_flags_str = ",".join(flag_list) if flag_list else None
+            dns_q = parts[16].split(",")[0].strip() if len(parts) > 16 and parts[16].strip() else None
+            dns_t = parts[17].split(",")[0].strip() if len(parts) > 17 and parts[17].strip() else None
+            tls_sni = parts[18].split(",")[0].strip() if len(parts) > 18 and parts[18].strip() else None
 
             ev_type = "dns" if dns_q else ("quic" if "QUIC" in proto else "flow")
             norm_proto = "TCP" if parts[5] or parts[6] else ("UDP" if parts[7] or parts[8] else proto[:6])
@@ -267,8 +285,8 @@ class LiveCaptureStream:
                     # One-way observed packet metadata: inbound counter unknown (None) so
                     # out/in ratio detectors don't emit false exfiltration alerts on normal HTTPS.
                     "bytes_in": None,
-                    "syn": syn_flag,
-                    "tcp_flags": "SYN" if syn_flag else None,
+                    "syn": syn_flag and not ack_flag,
+                    "tcp_flags": tcp_flags_str,
                     "event_type": ev_type,
                     "query_name": dns_q,
                     "record_type": dns_t,
