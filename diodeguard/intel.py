@@ -13,8 +13,18 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+BUNDLED_JA3_PATH = ROOT / "intel" / "ja3_blocklist.json"
+BUNDLED_TRANCO_PATH = ROOT / "intel" / "tranco_ngram.json"
 DEFAULT_JA3_PATH = ROOT / "var" / "intel" / "ja3_blocklist.json"
 DEFAULT_TRANCO_PATH = ROOT / "var" / "datasets" / "tranco_ngram.json"
+
+
+def _resolve_intel_path(path: Path, default_path: Path, bundled_path: Path) -> Path:
+    if path.is_file():
+        return path
+    if path == default_path and bundled_path.is_file():
+        return bundled_path
+    return path
 
 _JA3_CACHE: tuple[Path, int, dict[str, dict[str, str]]] | None = None
 _TRANCO_CACHE: tuple[Path, int, dict[str, Any]] | None = None
@@ -28,6 +38,7 @@ def lookup_ja3(fingerprint: str | None, path: Path = DEFAULT_JA3_PATH) -> dict[s
     fp = str(fingerprint).strip().lower()
     if len(fp) != 32:
         return None
+    path = _resolve_intel_path(path, DEFAULT_JA3_PATH, BUNDLED_JA3_PATH)
     if not path.is_file():
         return None
     mtime = path.stat().st_mtime_ns
@@ -43,6 +54,7 @@ def lookup_ja3(fingerprint: str | None, path: Path = DEFAULT_JA3_PATH) -> dict[s
 
 def _load_tranco(path: Path = DEFAULT_TRANCO_PATH) -> dict[str, Any]:
     global _TRANCO_CACHE
+    path = _resolve_intel_path(path, DEFAULT_TRANCO_PATH, BUNDLED_TRANCO_PATH)
     if not path.is_file():
         return {}
     mtime = path.stat().st_mtime_ns

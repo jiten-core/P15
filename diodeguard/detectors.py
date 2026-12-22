@@ -72,20 +72,38 @@ def _is_quic_443(event: Any) -> bool:
     return _get(event, "dst_port") == 443 or _get(event, "src_port") == 443
 
 
+def _has_tcp_flag(flags_raw: Any, long_name: str, short_char: str, bitmask: int) -> bool:
+    if not flags_raw:
+        return False
+    text = str(flags_raw).strip().upper()
+    if text.startswith("0X"):
+        try:
+            return bool(int(text, 16) & bitmask)
+        except ValueError:
+            return False
+    if long_name in text:
+        return True
+    compact = "".join(ch for ch in text if ch.isalpha())
+    return bool(compact) and set(compact) <= set("FSRPAUECW") and short_char in compact
+
+
 def _is_server_response_packet(event: Any) -> bool:
     if is_pure_ack(event):
         return True
-    if _get(event, "syn") is True:
+    flags = _get(event, "tcp_flags")
+    has_syn = _get(event, "syn") is True or _has_tcp_flag(flags, "SYN", "S", 0x02)
+    has_ack = _has_tcp_flag(flags, "ACK", "A", 0x10)
+    if has_syn:
         return False
     proto = str(_get(event, "protocol") or "").upper()
     src_p = _get(event, "src_port")
     dst_p = _get(event, "dst_port")
     if isinstance(src_p, int) and isinstance(dst_p, int) and src_p <= 1024 and dst_p >= 1024:
-        # UDP replies from DNS/NTP/QUIC servers (53, 123, 443) or TCP non-SYN server responses.
+        # UDP replies from DNS/NTP/QUIC servers (53, 123, 443) or TCP non-SYN server responses
+        # (supports both long "ACK"/"SYN", compact "A"/"PA"/"RA"/"S", and hex "0x10"/"0x18").
         if proto in ("UDP", "QUIC", "DNS") and src_p in (53, 123, 443):
             return True
-        flags = str(_get(event, "tcp_flags") or "").upper()
-        if "ACK" in flags and "SYN" not in flags:
+        if has_ack:
             return True
     return False
 

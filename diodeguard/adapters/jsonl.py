@@ -29,12 +29,25 @@ class JSONLAdapter(InputAdapter):
             path = Path(self.source)
             if not path.exists():
                 raise AdapterError(f"input file does not exist: {path}")
-            with path.open("r", encoding="utf-8") as handle:
-                for line in handle:
-                    yield line
+            with path.open("rb") as handle:
+                for raw_line in handle:
+                    try:
+                        yield raw_line.decode("utf-8")
+                    except UnicodeDecodeError:
+                        self.lines_read += 1
+                        self.parse_errors += 1
+                        continue
         else:
             for line in self.source:
-                yield line
+                if isinstance(line, (bytes, bytearray)):
+                    try:
+                        yield bytes(line).decode("utf-8")
+                    except UnicodeDecodeError:
+                        self.lines_read += 1
+                        self.parse_errors += 1
+                        continue
+                else:
+                    yield line
 
     def iter_events(self) -> Iterator[dict[str, Any]]:
         for line in self._lines():
