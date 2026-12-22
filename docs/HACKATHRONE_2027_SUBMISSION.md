@@ -11,7 +11,7 @@
 ## 1. Quick Screening Compliance Checklist
 
 - [ ] **Team size:** 4 or 5 members (if 5, Member 5 **must** be a 1st-year student; ≥1 first-year earns bonus points).
-- [ ] **Official PPT template:** Downloaded from Hack-a-Throne 2027 form — **do not delete or rearrange required slides**.
+- [ ] **Official PPT template (DO NOT upload the custom 12-slide pitch PDF):** Downloaded from Hack-a-Throne 2027 form — **do not delete or rearrange required slides**.
 - [ ] **Presentation export:** **PDF only, ≤ 10 MB**.
 - [ ] **Demo video:** **≤ 3:00 min** (aim for **`2:50–2:55`**), 1080p, clear audio, **≤ 10 GB**.
 - [ ] **Exact match:** Problem statement name, `v2.5.0` metrics, and 6 threat classes match across Form, PDF, Video, and GitHub.
@@ -29,7 +29,7 @@
 - **Subtitle:** *AI-Based Detection of Cyber Threats in Unidirectional IP Traffic*
 - **Tagline:** *"Intelligence out, nothing in."*
 - **Key Strip:** `Passive · Read-Only · Metadata-Only · No Decryption · Zero Return Path · Streaming`
-- **Footer:** Problem Statement: *[Select exact form title]* · Team: *[Your Team Name]* · GitHub: `github.com/jiten-core/P15`
+- **Footer:** Problem Statement: AI-Based Detection of Cyber Threats in Unidirectional IP Traffic · Team: ThreatZero · GitHub: `github.com/jiten-core/P15`
 
 ### Slide 2 — Problem Understanding & Real-World Constraints
 **Headline:** *Standard SOC tools fail behind a hardware data diode.*

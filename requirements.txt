@@ -1,6 +1,15 @@
+# Primary React + FastAPI Passive SOC API
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+pydantic>=2,<3
+python-multipart>=0.0.9,<1
+
+# Fallback Streamlit dashboard & test suite
 streamlit>=1.40,<2
 plotly>=5,<7
 pytest>=8,<9
-# Optional ML increment (not required for the tested pure-Python path):
+
+# Optional ML training adapters (not required for pure-Python inference):
 # scikit-learn>=1.4
+# numpy>=1.26
 # lightgbm>=4.0

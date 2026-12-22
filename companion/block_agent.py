@@ -37,7 +37,8 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_AUDIT = ROOT / "var" / "state" / "block_audit.jsonl"
-DEFAULT_ALLOWLIST = ROOT / "var" / "allowlist.json"
+DEFAULT_ALLOWLIST = ROOT / "var" / "state" / "allowlist.json"
+LEGACY_ALLOWLIST = ROOT / "var" / "allowlist.json"
 
 SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 
@@ -47,18 +48,24 @@ def _utc_now() -> str:
 
 
 def _load_allowlist_nets(path: Path | None) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
-    if path is None or not path.is_file():
+    if path is None:
         return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return []
+    candidates = [path]
+    if path == DEFAULT_ALLOWLIST and LEGACY_ALLOWLIST.is_file() and LEGACY_ALLOWLIST != path:
+        candidates.append(LEGACY_ALLOWLIST)
     nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
-    for raw in data.get("cidrs") or []:
-        try:
-            nets.append(ipaddress.ip_network(str(raw).strip(), strict=False))
-        except ValueError:
+    for candidate in candidates:
+        if not candidate.is_file():
             continue
+        try:
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        for raw in data.get("cidrs") or []:
+            try:
+                nets.append(ipaddress.ip_network(str(raw).strip(), strict=False))
+            except ValueError:
+                continue
     return nets
 
 

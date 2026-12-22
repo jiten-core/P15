@@ -1,11 +1,13 @@
-# Out-of-Band Firewall Blocking Companion
+# Out-of-Band Firewall Blocking Companion *(OPTIONAL — NOT PART OF THE DATA-DIODE ENCLAVE)*
+
+> **Unidirectional Compliance Notice:** This script is **NOT** imported by `diodeguard/` or `api/`, receives **NO** return path across the data diode, and never runs automatically. It is provided solely as a standalone **admin-side reference example** showing how a separate production gateway operator could manually consume exported JSONL alerts *outside* the air-gapped monitoring enclave.
 
 `companion/block_agent.py` lives **strictly outside `diodeguard/`** so DiodeGuard's monitoring enclave remains 100% passive, read-only, and compliant with Constraint (a) of the data-diode specification (`PASSIVE_ONLY = True`, `NO_INLINE_ENFORCEMENT = True`).
 
 Think of it as the **admin-side gateway firewall agent** sitting outside the data diode:
 - **Dry-run by default** (prints exact commands, changes nothing).
 - Requires **both `--apply` and `--confirm`** to actually modify OS firewall rules.
-- Refuses loopback, multicast, link-local, RFC1918 private LAN IPs (unless `--allow-private`), and anything in `var/allowlist.json`.
+- Refuses loopback, multicast, link-local, RFC1918 private LAN IPs (unless `--allow-private`), and anything in `var/state/allowlist.json` (with fallback merge from legacy `var/allowlist.json`).
 - Writes every preview, skip, block, and unblock to `var/state/block_audit.jsonl`.
 
 ## Usage (Windows / Linux)

@@ -35,9 +35,9 @@ if (-not (Test-Path "$Root\var\runtime_config.json")) {
     Write-Host "Initialized var\runtime_config.json"
 }
 
-if (-not (Test-Path "$Root\var\allowlist.json")) {
-    '{"cidrs":[],"domains":[],"ports":[],"ja4s":[],"threat_classes":[]}' | Set-Content -Encoding UTF8 "$Root\var\allowlist.json"
-    Write-Host "Initialized var\allowlist.json"
+if (-not (Test-Path "$Root\var\state\allowlist.json")) {
+    '{"cidrs":[],"domains":[],"ports":[],"ja4s":[],"threat_classes":[]}' | Set-Content -Encoding UTF8 "$Root\var\state\allowlist.json"
+    Write-Host "Initialized var\state\allowlist.json"
 }
 
 Write-Host "`nPassive Sensor Detection:" -ForegroundColor Cyan

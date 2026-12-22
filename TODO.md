@@ -201,3 +201,13 @@ Tracks implementation of `docs/TAD.md` (v0.1) one section at a time, including t
 - [ ] Replace remaining `heavy_wire_corpus` (`1,920` rows: `encrypted_session_anomaly`, `data_exfiltration`) with real labeled modern TLS 1.3 / QUIC malware & enterprise exfiltration PCAPs (then evaluate optional 1D-CNN)
 - [ ] Add upstream Zeek/Suricata or horizontal sharding deployment profile for sustained 1 Gbps+ links (single-core raw Python PCAP parsing measures ~`325 pkt/s` on MAWI 2025)
 - [ ] Optional enclave auth/RBAC, KMS/HSM signing & automated TLS cert rotation (if exposed beyond loopback)
+
+## v2.5.0 Primary React + FastAPI SOC & Audit Fixes
+- [x] Primary FastAPI + SSE loopback SOC (`api/server.py`, `api/state.py`, `api/live_capture.py`) served on `http://127.0.0.1:8000`
+- [x] React 19 + TypeScript + Vite + Tailwind + Recharts SOC console (`web/`) with Streamlit (`dashboard/`) retained as fallback
+- [x] Multi-sensor correlation (`diodeguard/correlator.py`), offline intel (`diodeguard/intel.py`), policy/allowlist (`diodeguard/policy.py`), and 3 detection profiles (`standard`, `balanced_live`, `public_high_noise`)
+- [x] Fixed `requirements.txt` to include `fastapi`, `uvicorn`, `pydantic`, and `python-multipart` for clean installs and CI
+- [x] Unified allowlist path to `var/state/allowlist.json` across `api/state.py`, `companion/block_agent.py` (with legacy fallback), `install.ps1`, and `install.sh`
+- [x] Added prominent out-of-scope data-diode boundary notice to `companion/README.md`
+- [x] Added root `AGENTS.md` and ignored `web/tsconfig.tsbuildinfo` in `.gitignore`
+- [x] Aligned exact threat class names (`dga_dns_tunnelling`, `reconnaissance`) and separated JSONL vs raw PCAP throughput in `VIDEO_SCRIPT.md` and `docs/HACKATHRONE_2027_SUBMISSION.md`

@@ -15,7 +15,7 @@ fi
 
 mkdir -p var/spool var/state var/reports var/exports var/logs var/corpus
 [ -f var/runtime_config.json ] || cp docs/runtime_config.example.json var/runtime_config.json
-[ -f var/allowlist.json ] || echo '{"cidrs":[],"domains":[],"ports":[],"ja4s":[],"threat_classes":[]}' > var/allowlist.json
+[ -f var/state/allowlist.json ] || echo '{"cidrs":[],"domains":[],"ports":[],"ja4s":[],"threat_classes":[]}' > var/state/allowlist.json
 
 echo "Passive sensor check:"
 for tool in dumpcap tshark zeek suricata docker; do

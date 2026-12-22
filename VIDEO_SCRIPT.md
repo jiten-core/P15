@@ -49,9 +49,9 @@ and never touches the production network."
 - In the Incidents feed, scroll through to show:
   - `ddos` (SYN flood / UDP reflection)
   - `c2_beaconing` (slow periodic callback)
-  - `dns_anomaly` (DGA domain)
+  - `dga_dns_tunnelling` (DGA domain)
   - `encrypted_session_anomaly` (JA3/JA4 hit)
-  - `recon_scan` (port sweep)
+  - `reconnaissance` (port sweep)
   - `data_exfiltration` (outbound ratio spike)
 - **Say:** "Six threat classes, all from metadata only — no decryption."
 
@@ -74,7 +74,7 @@ and never touches the production network."
 ### 2:00 – 2:20 | Benchmark & Safety panel
 - Click **Benchmark & Safety** tab
 - Show Safety Contract pills: **PASSIVE | NO DECRYPT | READ-ONLY | 226 TESTS**
-- Show throughput: **5,025 ev/s**, **925.58 Mbps represented** (MAWI 2025)
+- Show throughput: **5,025 ev/s (JSONL replay)**, **325.35 pkt/s raw PCAP / 925.58 Mbps represented (MAWI 2025)**
 - Show **Local Storage Paths** table — all paths under D:\P15
 
 ### 2:20 – 2:40 | Chain of custody + advisories
