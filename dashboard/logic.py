@@ -58,6 +58,17 @@ def stage_uploaded_capture(
         raise ValueError(
             "unsupported capture suffix; upload .pcap, .pcapng, or .cap"
         )
+    valid_magics = (
+        b"\xd4\xc3\xb2\xa1",  # pcap little-endian (usec)
+        b"\xa1\xb2\xc3\xd4",  # pcap big-endian (usec)
+        b"\x4d\x3c\xb2\xa1",  # pcap little-endian (nsec)
+        b"\xa1\xb2\x3c\x4d",  # pcap big-endian (nsec)
+        b"\x0a\x0d\x0d\x0a",  # pcapng section header block
+    )
+    if len(raw) < 4 or raw[:4] not in valid_magics:
+        raise ValueError(
+            "invalid capture file header; expected a valid PCAP or PCAPNG capture"
+        )
     directory = (
         Path(staging_dir)
         if staging_dir is not None

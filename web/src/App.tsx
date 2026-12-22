@@ -63,6 +63,7 @@ export function App() {
   const [trafficFilterJump, setTrafficFilterJump] = useState<string>(initUrl.filter)
   const [followFlowKey, setFollowFlowKey] = useState<string | null>(null)
   const [cmdOpen, setCmdOpen] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
   const [advOpen, setAdvOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => window.innerWidth >= 1120)
   const [sensorMenuOpen, setSensorMenuOpen] = useState(false)
@@ -125,9 +126,13 @@ export function App() {
         const filterEl = document.querySelector<HTMLInputElement>('input[aria-label="Display filter"]')
         if (filterEl) filterEl.focus()
         else setCmdOpen(true)
+      } else if (e.key === '?' && !typing) {
+        e.preventDefault()
+        setHelpOpen((o) => !o)
       } else if (e.key === 'Escape') {
         setSensorMenuOpen(false)
         setCmdOpen(false)
+        setHelpOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -167,7 +172,7 @@ export function App() {
           setApiError(null)
         }
       } catch (err) {
-        if (active) setApiError(`API error: ${err instanceof Error ? err.message : 'Unable to reach 127.0.0.1:8000'}`)
+        if (active) setApiError(`API error: ${err instanceof Error ? err.message : `Unable to reach ${window.location.host}`}`)
       }
     }
     bootstrap()
@@ -183,7 +188,7 @@ export function App() {
         const parsed = JSON.parse(evt.data) as OverviewResponse
         if (active) {
           setOverview(parsed)
-          setSseState(parsed.replay.running || parsed.source.id === 'live_network' ? 'live' : 'paused')
+          setSseState('live')
           setApiError(null)
         }
       } catch {
@@ -301,6 +306,14 @@ export function App() {
 
   const sensors = overview?.sensors || []
   const degradedCount = sensors.filter((s) => s.status === 'warn' || s.status === 'error' || s.status === 'down').length
+  const configuredSidecars = sensors.filter((s) => s.name !== 'disk' && s.status !== 'idle').length
+  const sensorPillLabel =
+    degradedCount > 0
+      ? `${degradedCount} degraded`
+      : configuredSidecars === 0
+      ? 'Core Only'
+      : 'Sensors OK'
+  const replayActive = Boolean(overview?.replay.running || overview?.source.id === 'live_network')
   const statusDot = (st: string) => {
     if (st === 'warn') return 'var(--high)'
     if (st === 'error' || st === 'down') return 'var(--crit)'
@@ -332,15 +345,24 @@ export function App() {
           >
             {overview?.source.mode || 'IDLE'}
           </span>
-          {/* Visible SSE Status Pill */}
+          {/* Visible SSE Connection Pill (separate from replay playback state) */}
           <span
             className="hidden sm:inline-flex items-center gap-1 mono text-[9.5px] px-1.5 py-0.5 rounded"
             style={{ color: sseState === 'reconnecting' ? 'var(--high)' : 'var(--text-3)' }}
-            title="Local Server-Sent Events stream status (127.0.0.1)"
+            title="Live connection to local API stream (127.0.0.1)"
           >
             <Radio size={10} className={sseState === 'reconnecting' ? 'animate-pulse' : ''} />
-            {sseState === 'live' ? 'Live' : sseState === 'reconnecting' ? 'Reconnecting…' : 'Paused'}
+            {sseState === 'reconnecting' ? 'Reconnecting…' : 'SSE Live'}
           </span>
+          {overview && !replayActive && overview.source.id !== 'none' && (
+            <span
+              className="hidden md:inline-flex items-center mono text-[9.5px] px-1.5 py-0.5 rounded"
+              style={{ background: 'var(--surface-2)', color: 'var(--text-3)' }}
+              title="Replay playback is paused (connection is still live)"
+            >
+              Paused
+            </span>
+          )}
         </div>
 
         {/* Right Header Controls: Single Sensor Pill · Single Time Window · Passive Pill · Cmd+K · Theme */}
@@ -355,7 +377,7 @@ export function App() {
                 className="w-1.5 h-1.5 rounded-full"
                 style={{ background: degradedCount > 0 ? 'var(--high)' : 'var(--text-3)' }}
               />
-              {degradedCount > 0 ? `${degradedCount} degraded` : 'Sensors OK'}
+              {sensorPillLabel}
             </button>
             {sensorMenuOpen && (
               <div
@@ -484,27 +506,13 @@ export function App() {
               </div>
 
               <div className="space-y-1.5 px-0.5">
-                <button
-                  onClick={async () => {
-                    try {
-                      await api.replayControl('load_latest_spool')
-                      setOverview(await api.overview(timeWindow, multiSensorOnly))
-                      flash('Loaded latest spool')
-                    } catch {
-                      flash('No spool capture found')
-                    }
-                  }}
-                  className="dg-btn-primary w-full py-1.5 text-[11.5px] cursor-pointer"
-                >
-                  Load latest spool
-                </button>
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     onClick={async () => {
                       await api.replayControl(overview?.replay.running ? 'pause' : 'play')
                       setOverview(await api.overview(timeWindow, multiSensorOnly))
                     }}
-                    className="dg-btn py-1.5 text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+                    className="dg-btn-primary py-1.5 text-[11px] flex items-center justify-center gap-1 cursor-pointer"
                   >
                     {overview?.replay.running ? <Pause size={11} /> : <Play size={11} />}
                     {overview?.replay.running ? 'Pause' : 'Play'}
@@ -519,6 +527,21 @@ export function App() {
                     <RotateCcw size={11} /> Reset
                   </button>
                 </div>
+                <button
+                  onClick={async () => {
+                    try {
+                      await api.replayControl('load_latest_spool')
+                      setOverview(await api.overview(timeWindow, multiSensorOnly))
+                      flash('Loaded latest spool capture')
+                    } catch {
+                      flash('No live spool capture found yet — start capture_spool.py or choose a sample source')
+                    }
+                  }}
+                  className="dg-btn w-full py-1.5 text-[11px] cursor-pointer"
+                  title="Data-diode mode: load the newest rotated .pcapng file dropped into var/spool/"
+                >
+                  Load latest spool
+                </button>
                 <button onClick={() => setAdvOpen((o) => !o)} className="flex items-center gap-1 text-[10.5px] px-1 pt-0.5 cursor-pointer" style={{ color: 'var(--text-3)' }}>
                   {advOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />} Advanced ({overview?.replay.index ?? 0}/{overview?.replay.total_events ?? 0})
                 </button>
@@ -541,9 +564,9 @@ export function App() {
                     className="dg-btn w-full px-2 py-1 text-[11px] mono outline-none cursor-pointer"
                     aria-label="Detection profile"
                   >
-                    <option value="standard">standard (fixtures)</option>
-                    <option value="balanced_live">balanced_live (Wi-Fi)</option>
-                    <option value="public_high_noise">public_high_noise</option>
+                    <option value="standard">Standard (Lab / Fixtures)</option>
+                    <option value="balanced_live">Balanced (Home Wi-Fi)</option>
+                    <option value="public_high_noise">High Noise (Public Wi-Fi)</option>
                   </select>
                 </div>
                 <label className="flex items-center justify-between px-2 pt-0.5 text-[11px] cursor-pointer" style={{ color: 'var(--text-2)' }}>
@@ -658,6 +681,7 @@ export function App() {
                     onClearSearch={() => setSearch('')}
                     onTriage={handleTriage}
                     onMutePattern={handleMutePattern}
+                    onTogglePublicPreset={handleTogglePublicPreset}
                     onFollowFlow={handleFollowFlow}
                     onCopy={flash}
                   />
@@ -703,7 +727,43 @@ export function App() {
         </div>
       )}
 
-      <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} onNavigate={setTab} onSearch={setSearch} />
+      <CommandPalette
+        open={cmdOpen}
+        onClose={() => setCmdOpen(false)}
+        onNavigate={setTab}
+        onSearch={setSearch}
+        onJumpTraffic={setTrafficFilterJump}
+      />
+
+      {helpOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setHelpOpen(false)}>
+          <div className="dg-card w-full max-w-md p-5 space-y-3 shadow-2xl" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Keyboard Shortcuts">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[14px] font-semibold">Keyboard Shortcuts</h3>
+              <button onClick={() => setHelpOpen(false)} className="dg-btn p-1 cursor-pointer" aria-label="Close shortcuts"><X size={13} /></button>
+            </div>
+            <div className="space-y-1.5 text-[12px]">
+              {[
+                ['⌘K / Ctrl+K', 'Open quick command palette'],
+                ['/', 'Focus traffic filter or search'],
+                ['j / k', 'Next / previous incident (opens drawer)'],
+                ['a', 'Acknowledge selected incident'],
+                ['x', 'Mark selected incident as False Positive'],
+                ['e', 'Escalate selected incident'],
+                ['m', 'Mute pattern (reversible allowlist)'],
+                ['f', 'Follow Flow in Traffic & Captures'],
+                ['?', 'Toggle this shortcuts guide'],
+                ['Esc', 'Close active drawer or dialog'],
+              ].map(([k, desc]) => (
+                <div key={k} className="flex items-center justify-between py-1" style={{ borderBottom: '1px solid var(--border)' }}>
+                  <span style={{ color: 'var(--text-2)' }}>{desc}</span>
+                  <kbd className="mono text-[10.5px] px-1.5 py-0.5 rounded" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}>{k}</kbd>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -18,12 +18,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 INCLUDE_FILES = [
     "README.md",
+    "SECURITY.md",
     "requirements.txt",
     "install.ps1",
     "install.sh",
     "start_soc.ps1",
     "start_all.bat",
     "stop_all.bat",
+    "run_demo.bat",
+    "run_demo.sh",
 ]
 
 INCLUDE_DIRS = [

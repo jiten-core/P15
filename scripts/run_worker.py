@@ -178,6 +178,7 @@ def main() -> None:
                 "degraded": bool(
                     result["health"].get("degraded") or result["pipeline"]["degraded"]
                 ),
+                "degraded_reasons": list(result["health"].get("degraded_reasons") or []),
                 "health_status": result["health"]["status"],
                 "checkpoint": result["checkpoint"],
                 "skipped": result.get("skipped"),

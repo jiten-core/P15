@@ -603,9 +603,11 @@ def _why_and_next_step(alert: dict[str, Any]) -> tuple[str, str, str]:
             "Verify if authorized scanner; otherwise export offline block rule.",
         )
     if tc == "data_exfiltration":
+        raw_ratio = ev.get("out_in_byte_ratio")
+        ratio_txt = f"{float(raw_ratio):.1f}×" if isinstance(raw_ratio, (int, float)) else str(raw_ratio or "?")
         return (
             triggered,
-            f"High outbound/inbound byte ratio ({ev.get('out_in_byte_ratio', '?')}) from {src} to {dst}.",
+            f"High outbound/inbound byte ratio ({ratio_txt}) from {src} to {dst}.",
             "Inspect destination and Follow Flow volume.",
         )
     return triggered, str(alert.get("explanation") or "Passive metadata anomaly."), "Inspect evidence and Follow Flow."

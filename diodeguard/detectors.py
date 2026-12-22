@@ -93,17 +93,23 @@ def _is_server_response_packet(event: Any) -> bool:
     flags = _get(event, "tcp_flags")
     has_syn = _get(event, "syn") is True or _has_tcp_flag(flags, "SYN", "S", 0x02)
     has_ack = _has_tcp_flag(flags, "ACK", "A", 0x10)
+    # SYN|ACK is always a server handshake reply, never a client scan probe.
+    if has_syn and has_ack:
+        return True
     if has_syn:
         return False
     proto = str(_get(event, "protocol") or "").upper()
     src_p = _get(event, "src_port")
     dst_p = _get(event, "dst_port")
-    if isinstance(src_p, int) and isinstance(dst_p, int) and src_p <= 1024 and dst_p >= 1024:
-        # UDP replies from DNS/NTP/QUIC servers (53, 123, 443) or TCP non-SYN server responses
-        # (supports both long "ACK"/"SYN", compact "A"/"PA"/"RA"/"S", and hex "0x10"/"0x18").
-        if proto in ("UDP", "QUIC", "DNS") and src_p in (53, 123, 443):
-            return True
-        if has_ack:
+    if isinstance(src_p, int) and isinstance(dst_p, int):
+        if src_p <= 1024 and dst_p >= 1024:
+            # UDP replies from DNS/NTP/QUIC servers (53, 123, 443) or TCP non-SYN server responses.
+            if proto in ("UDP", "QUIC", "DNS") and src_p in (53, 123, 443):
+                return True
+            if has_ack:
+                return True
+        # Non-SYN ACK replies (PSH|ACK, FIN|ACK, RST|ACK) from high-port services back to ephemeral ports.
+        if has_ack and dst_p >= 32768 and src_p < dst_p:
             return True
     return False
 
@@ -235,10 +241,10 @@ class DDoSRollingDetector(Detector):
             baseline_warmed = long_window_flows >= min_warm_flows or elapsed_s >= min_warm_s
             broad_source_burst = event_count >= min_broad_events and unique_sources >= min_broad_sources
             single_source_tcp = not udp_dominant and burst_sources <= 1 and syn_ratio < 0.5
-            quic_ok = (not is_quic) or (burst_sources >= min_sources_quic)
-            udp_burst = udp_dominant and flows_per_sec >= min_udp_fps and quic_ok and (
-                burst_sources >= min_sources_quic if is_quic else True
-            )
+            # Exempt single-source UDP/443 QUIC streaming, EXCEPT stark one-way floods (bytes_in == 0).
+            one_way_udp_flood = bytes_in is not None and float(bytes_in) == 0.0 and flows_per_sec >= min_udp_fps
+            quic_ok = (not is_quic) or (burst_sources >= min_sources_quic) or one_way_udp_flood
+            udp_burst = udp_dominant and flows_per_sec >= min_udp_fps and quic_ok
             multi_src_burst = (
                 burst_sources >= min_sources_quic
                 and dst_1s_entropy >= 2.5
@@ -403,7 +409,16 @@ class C2BeaconDetector(Detector):
             min_count = 12 if profile == "public_high_noise" else 8
             min_gap = 10.0 if profile == "public_high_noise" else 5.0
             max_bytes_cv = 0.5 if profile == "public_high_noise" else 0.6
-            if count < min_count or mean_gap < min_gap or cv >= 0.12:
+            if count < min_count or mean_gap < min_gap:
+                return None
+            # Support moderate-jitter C2 beacons (e.g. 20-35% jitter) when count is high & packet sizes are tight.
+            strict_periodic = cv < 0.12
+            jittered_periodic = (
+                count >= (12 if profile == "public_high_noise" else 10)
+                and cv < 0.30
+                and (bytes_cv is None or float(bytes_cv) <= 0.35)
+            )
+            if not (strict_periodic or jittered_periodic):
                 return None
             if bytes_cv is not None and float(bytes_cv) > max_bytes_cv:
                 return None
@@ -738,8 +753,9 @@ class ExfiltrationDetector(Detector):
 
         vol_bytes = float(sustained_out if (sustained and sustained_out is not None) else (bytes_out or 0.0))
         eff_ratio = sustained_ratio if (sustained and sustained_ratio is not None) else ratio
+        ratio_text = f"{float(eff_ratio):.1f}×" if isinstance(eff_ratio, (int, float)) else f"{eff_ratio}×"
         why = (
-            f"Outbound transfer of {vol_bytes / 1_000_000.0:.2f} MB with {eff_ratio}× out/in ratio "
+            f"Outbound transfer of {vol_bytes / 1_000_000.0:.2f} MB with {ratio_text} out/in ratio "
             "exceeds profile exfiltration floor."
         )
         next_step = "Confirm whether destination is an approved cloud backup/upload before exporting a block rule."

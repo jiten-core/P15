@@ -45,6 +45,15 @@ const MITRE_SHORT: Record<string, string> = {
   data_exfiltration: 'Exfil',
 }
 
+const HUMAN_CLASS: Record<string, string> = {
+  ddos: 'DDoS / Traffic Flood',
+  c2_beaconing: 'Suspicious Periodic Beaconing (C2)',
+  dga_dns_tunnelling: 'Random Domain / DNS Tunnel',
+  encrypted_session_anomaly: 'Unusual Encrypted Session (TLS)',
+  reconnaissance: 'Network / Port Scanning',
+  data_exfiltration: 'Large Outbound Upload (Exfil)',
+}
+
 const PROTO_COLORS = ['#60a5fa', '#a78bfa', '#34d399', '#fbbf24', '#94a3b8', '#f87171']
 
 const SENSOR_TIP =
@@ -125,6 +134,9 @@ export function MonitorTab({
       if (key === 'a') {
         e.preventDefault()
         void doTriage(inc, 'acknowledged')
+      } else if (key === 'x') {
+        e.preventDefault()
+        void doTriage(inc, 'false_positive')
       } else if (key === 'e') {
         e.preventDefault()
         void doTriage(inc, 'escalated')
@@ -237,7 +249,11 @@ export function MonitorTab({
         <StatCell
           label="Actionable Incidents"
           value={String(k.active_incidents ?? feed.filter((i) => i.triage_state === 'open').length)}
-          sub={`${k.multi_sensor_confirmed} multi-sensor · ${k.policy_muted} muted`}
+          sub={
+            totalClassAlerts > 0 && totalClassAlerts !== (k.active_incidents ?? feed.length)
+              ? `${totalClassAlerts} alerts grouped · ${k.policy_muted} muted`
+              : `${k.multi_sensor_confirmed} multi-sensor · ${k.policy_muted} muted`
+          }
           divider
           tone={(k.active_incidents ?? 0) > 0 ? 'var(--text)' : 'var(--text-2)'}
         />
@@ -352,7 +368,18 @@ export function MonitorTab({
         <section className="dg-panel p-4 flex flex-col min-w-0" style={{ border: '1px solid var(--border)' }}>
           <div className="flex items-center justify-between mb-2">
             <h2 className="text-[13px] font-medium">Top Actionable Incidents</h2>
-            <span className="mono text-[10.5px]" style={{ color: 'var(--text-3)' }}>{feed.length}</span>
+            <div className="flex items-center gap-2">
+              <span className="mono text-[10.5px]" style={{ color: 'var(--text-3)' }}>{feed.length}</span>
+              {feed.length > 0 && (
+                <button
+                  onClick={() => onJumpClass('')}
+                  className="text-[10.5px] cursor-pointer hover:underline"
+                  style={{ color: 'var(--text-2)' }}
+                >
+                  View all →
+                </button>
+              )}
+            </div>
           </div>
           <div className="overflow-y-auto overflow-x-auto max-h-[268px] flex-1 pr-1.5">
             <table className="w-full text-[11.5px] border-collapse">
@@ -571,7 +598,10 @@ export function MonitorTab({
               <div className="min-w-0">
                 <div className="flex items-center gap-2 text-[14px] font-semibold">
                   <span className="w-2 h-2 rounded-full shrink-0" style={{ background: severityColor(inc.highest_severity || inc.severity) }} />
-                  <span className="truncate">{inc.threat_class}</span>
+                  <span className="truncate">{HUMAN_CLASS[inc.threat_class] || inc.threat_class}</span>
+                </div>
+                <div className="mono text-[10.5px] mt-0.5" style={{ color: 'var(--text-3)' }}>
+                  {inc.threat_class}
                 </div>
                 <div className="mono text-[11.5px] mt-1 break-all" style={{ color: 'var(--text-2)' }}>
                   {fmtHostPort(inc.src_ip, inc.src_port)} → {fmtHostPort(inc.dst_ip, inc.dst_port)}
@@ -648,7 +678,7 @@ export function MonitorTab({
                   Ack <span className="mono text-[10px]" style={{ color: 'var(--text-3)' }}>(a)</span>
                 </button>
                 <button disabled={triageBusy} onClick={() => doTriage(inc, 'false_positive')} className="dg-btn py-2 text-[12px] font-medium cursor-pointer">
-                  False Pos
+                  False Pos <span className="mono text-[10px]" style={{ color: 'var(--text-3)' }}>(x)</span>
                 </button>
                 <button disabled={triageBusy} onClick={() => doTriage(inc, 'escalated')} className="dg-btn py-2 text-[12px] font-medium cursor-pointer">
                   Escalate <span className="mono text-[10px]" style={{ color: 'var(--text-3)' }}>(e)</span>

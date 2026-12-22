@@ -42,9 +42,18 @@ class WorkerRuntime:
             self.pipeline = config.build_pipeline()
         self.collector = collector
         if self.collector is None and config.spool_dir:
+            default_cc = config.collector_checkpoint_path
+            if default_cc is None:
+                # Never default the checkpoint inside spool_dir (may be mounted :ro on a data diode).
+                state_base = (
+                    Path(config.checkpoint_path).parent
+                    if config.checkpoint_path
+                    else Path(config.alerts_path).parent
+                )
+                default_cc = str(state_base / ".diodeguard-collector-checkpoint.json")
             self.collector = SpoolCollector(
                 config.spool_dir,
-                checkpoint_path=config.collector_checkpoint_path,
+                checkpoint_path=default_cc,
                 source_prefix=config.source_id,
             )
         self.queue = queue

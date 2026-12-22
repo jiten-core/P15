@@ -35,7 +35,14 @@ class EventValidationError(ValueError):
 
 
 def parse_timestamp(value: Any) -> float:
-    """Parse an ISO-8601 timestamp into epoch seconds (UTC when naïve)."""
+    """Parse an ISO-8601 timestamp string or finite Unix epoch number into UTC epoch seconds."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        epoch = float(value)
+        if epoch != epoch or epoch in (float("inf"), float("-inf")):
+            raise EventValidationError(f"invalid timestamp: {value!r}")
+        if epoch < 0:
+            raise EventValidationError(f"timestamp must be non-negative: {value!r}")
+        return epoch
     if not isinstance(value, str) or not value.strip():
         raise EventValidationError("timestamp is required and must be an ISO-8601 string")
     text = value.strip()
@@ -56,7 +63,14 @@ def format_epoch(value: float | None) -> str | None:
     return datetime.fromtimestamp(value, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _optional_number(raw: dict[str, Any], key: str, *, integer: bool = False) -> Any:
+def _optional_number(
+    raw: dict[str, Any],
+    key: str,
+    *,
+    integer: bool = False,
+    min_value: float | None = None,
+    max_value: float | None = None,
+) -> Any:
     value = raw.get(key)
     if value is None or value == "":
         return None
@@ -68,6 +82,10 @@ def _optional_number(raw: dict[str, Any], key: str, *, integer: bool = False) ->
         raise EventValidationError(f"{key} must be numeric") from exc
     if number != number or number in (float("inf"), float("-inf")):
         raise EventValidationError(f"{key} must be finite")
+    if min_value is not None and number < min_value:
+        raise EventValidationError(f"{key} must be >= {min_value}")
+    if max_value is not None and number > max_value:
+        raise EventValidationError(f"{key} must be <= {max_value}")
     return int(number) if integer else number
 
 
@@ -94,6 +112,8 @@ def _optional_text(raw: dict[str, Any], key: str) -> str | None:
         return None
     if not isinstance(value, str):
         value = str(value)
+    if any(ch in value for ch in ("\r", "\n", "\x00")):
+        raise EventValidationError(f"{key} contains disallowed control characters")
     return value if value != "" else None
 
 
@@ -167,8 +187,13 @@ def normalize_event(raw: dict[str, Any], *, source_id: str | None = None) -> Nor
     if "flow_id" not in raw or raw.get("flow_id") in (None, ""):
         raise EventValidationError("Each event requires timestamp and flow_id")
 
-    timestamp = str(raw["timestamp"]).strip()
-    epoch = parse_timestamp(timestamp)
+    raw_ts = raw["timestamp"]
+    epoch = parse_timestamp(raw_ts)
+    timestamp = (
+        format_epoch(epoch) or ""
+        if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool)
+        else str(raw_ts).strip()
+    )
     flow_id = str(raw["flow_id"])
 
     dns_block = raw.get("dns") if isinstance(raw.get("dns"), dict) else None
@@ -227,13 +252,13 @@ def normalize_event(raw: dict[str, Any], *, source_id: str | None = None) -> Nor
         epoch=epoch,
         src_ip=_optional_text(raw, "src_ip"),
         dst_ip=_optional_text(raw, "dst_ip"),
-        src_port=_optional_number(raw, "src_port", integer=True),
-        dst_port=_optional_number(raw, "dst_port", integer=True),
+        src_port=_optional_number(raw, "src_port", integer=True, min_value=0, max_value=65535),
+        dst_port=_optional_number(raw, "dst_port", integer=True, min_value=0, max_value=65535),
         protocol=_optional_text(raw, "protocol"),
-        packets=_optional_number(raw, "packets", integer=True),
-        bytes_in=_optional_number(raw, "bytes_in"),
-        bytes_out=_optional_number(raw, "bytes_out"),
-        duration_ms=_optional_number(raw, "duration_ms"),
+        packets=_optional_number(raw, "packets", integer=True, min_value=0),
+        bytes_in=_optional_number(raw, "bytes_in", min_value=0),
+        bytes_out=_optional_number(raw, "bytes_out", min_value=0),
+        duration_ms=_optional_number(raw, "duration_ms", min_value=0),
         direction=_optional_text(raw, "direction"),
         event_type=event_type,
         query_name=query_name,

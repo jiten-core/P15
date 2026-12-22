@@ -16,7 +16,9 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -75,11 +77,40 @@ def create_app() -> FastAPI:
 
     app = FastAPI(
         title="DiodeGuard Passive SOC API",
+        version="2.5.1",
         docs_url="/api/docs",
         redoc_url=None,
         lifespan=lifespan,
     )
     app.state.dg = dg_state
+
+    _ALLOWED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+    @app.middleware("http")
+    async def loopback_security_middleware(request: Request, call_next):
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            origin = request.headers.get("origin")
+            if origin:
+                host = (urlparse(origin).hostname or "").lower()
+                if host not in _ALLOWED_LOOPBACK_HOSTS:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Cross-origin state-mutating request rejected"},
+                    )
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=()",
+        )
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+        )
+        return response
 
     app.add_middleware(
         CORSMiddleware,

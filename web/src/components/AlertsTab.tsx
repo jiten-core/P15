@@ -13,8 +13,18 @@ interface Props {
   onClearSearch: () => void
   onTriage: (alertId: string, label: string, note: string) => Promise<void>
   onMutePattern: (kind: 'cidr' | 'domain' | 'port' | 'ja4', value: string, threatClass?: string | null) => Promise<void>
+  onTogglePublicPreset?: (enabled: boolean) => Promise<void>
   onFollowFlow: (flowKey: string) => void
   onCopy: (msg: string) => void
+}
+
+const HUMAN_CLASS: Record<string, string> = {
+  ddos: 'DDoS / Traffic Flood',
+  c2_beaconing: 'Suspicious Periodic Beaconing (C2)',
+  dga_dns_tunnelling: 'Random Domain / DNS Tunnel',
+  encrypted_session_anomaly: 'Unusual Encrypted Session (TLS)',
+  reconnaissance: 'Network / Port Scanning',
+  data_exfiltration: 'Large Outbound Upload (Exfil)',
 }
 
 type IncTab = 'actionable' | 'baseline_learning' | 'muted' | 'escalated' | 'all'
@@ -32,6 +42,7 @@ export function AlertsTab({
   onClearSearch,
   onTriage,
   onMutePattern,
+  onTogglePublicPreset,
   onFollowFlow,
   onCopy,
 }: Props) {
@@ -74,6 +85,54 @@ export function AlertsTab({
 
   const incidents = incResp?.incidents || []
   const counts = incResp?.tab_counts || { actionable: 0, baseline_learning: 0, muted: 0, escalated: 0, all: 0 }
+
+  // Keyboard shortcuts matching MonitorTab: j/k navigate, a Ack, x False Pos, e Escalate, m Mute, f Follow Flow, Esc close drawer.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const key = e.key.toLowerCase()
+      if (key === 'escape' && selected) {
+        setSelected(null)
+        return
+      }
+      if ((key === 'j' || key === 'k') && incidents.length > 0) {
+        e.preventDefault()
+        const idx = selected ? incidents.findIndex((a) => (a.incident_id || a.id) === (selected.incident_id || selected.id)) : -1
+        const nextIdx = key === 'j' ? Math.min(incidents.length - 1, idx + 1) : Math.max(0, idx <= 0 ? 0 : idx - 1)
+        setSelected(incidents[nextIdx] || null)
+        return
+      }
+      if (!selected) return
+      const iid = selected.incident_id || selected.id
+      if (key === 'a') {
+        e.preventDefault()
+        void onTriage(iid, 'acknowledged', note).then(() => reload())
+      } else if (key === 'x') {
+        e.preventDefault()
+        void onTriage(iid, 'false_positive', note).then(() => reload())
+      } else if (key === 'e') {
+        e.preventDefault()
+        void onTriage(iid, 'escalated', note).then(() => reload())
+      } else if (key === 'm') {
+        e.preventDefault()
+        const prom = selected.tls_ja4
+          ? onMutePattern('ja4', selected.tls_ja4, selected.threat_class)
+          : selected.query_name
+          ? onMutePattern('domain', selected.query_name, selected.threat_class)
+          : selected.src_ip
+          ? onMutePattern('cidr', selected.src_ip, selected.threat_class)
+          : null
+        if (prom) void prom.then(() => reload())
+      } else if (key === 'f') {
+        e.preventDefault()
+        onFollowFlow(selected.flow_key || selected.flow_id)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [incidents, selected, note])
 
   const ruleText = selected?.advisory_mitigation
     ? {
@@ -226,8 +285,12 @@ export function AlertsTab({
                 <button
                   onClick={async () => {
                     const anyPreset = allowlistRules.some((r) => (r as unknown as { preset?: string }).preset === 'public_wifi')
-                    await api.togglePublicWifiPreset(!anyPreset)
-                    onCopy(!anyPreset ? 'Enabled Public Wi-Fi preset' : 'Removed Public Wi-Fi preset')
+                    if (onTogglePublicPreset) {
+                      await onTogglePublicPreset(!anyPreset)
+                    } else {
+                      await api.togglePublicWifiPreset(!anyPreset)
+                      onCopy(!anyPreset ? 'Enabled Public Wi-Fi preset' : 'Removed Public Wi-Fi preset')
+                    }
                     void reload()
                   }}
                   className="dg-btn px-2 py-0.5 text-[10.5px] cursor-pointer"
@@ -340,13 +403,31 @@ export function AlertsTab({
         </div>
       </div>
 
-      {/* Evidence, JSON & Mitigation Detail Expands ONLY on row click */}
+      {/* Slide-Over Detail Drawer: Opens immediately in view on row click (matches MonitorTab) */}
       {selected && (
-        <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-4">
-          <div className="dg-panel p-4 space-y-3" style={{ border: '1px solid var(--border)' }}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-[13px] font-semibold">Incident Evidence</span>
+        <div
+          className="fixed inset-0 z-40 flex justify-end"
+          style={{ background: 'rgba(0,0,0,0.45)' }}
+          onClick={() => setSelected(null)}
+        >
+        <div
+          className="dg-drawer w-full max-w-2xl h-full overflow-y-auto p-5 space-y-4"
+          onClick={(e) => e.stopPropagation()}
+          role="dialog"
+          aria-label="Incident Evidence Drawer"
+        >
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-[14px] font-semibold">
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ background: severityColor(selected.highest_severity || selected.severity) }} />
+                  <span className="truncate">{HUMAN_CLASS[selected.threat_class] || selected.threat_class}</span>
+                </div>
+                <div className="mono text-[10.5px] mt-0.5" style={{ color: 'var(--text-3)' }}>
+                  {selected.threat_class} · MITRE {selected.mitre_attack}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
                 <div className="inline-flex rounded p-0.5" style={{ background: 'var(--surface-2)' }}>
                   <button
                     onClick={() => setViewMode('fields')}
@@ -396,9 +477,12 @@ export function AlertsTab({
               </div>
             </div>
 
-            {selected.why_summary && (
-              <div className="text-[12px] px-3 py-2 rounded-lg" style={{ background: 'var(--surface-2)', color: 'var(--text)' }}>
-                {selected.why_summary}
+            {(selected.why_it_fired || selected.why_summary) && (
+              <div className="text-[12px] leading-relaxed px-3 py-2.5 rounded-lg space-y-1" style={{ background: 'var(--surface-2)', color: 'var(--text)' }}>
+                <div><strong>Why:</strong> {selected.why_it_fired || selected.why_summary}</div>
+                {selected.suggested_next_step && (
+                  <div style={{ color: 'var(--text-2)' }}><strong>Next:</strong> {selected.suggested_next_step}</div>
+                )}
               </div>
             )}
 
@@ -489,7 +573,7 @@ export function AlertsTab({
             </div>
           </div>
 
-          <div className="dg-panel p-4 space-y-3" style={{ border: '1px solid var(--border)' }}>
+          <div className="pt-3 space-y-3" style={{ borderTop: '1px solid var(--border)' }}>
             <div className="flex items-center justify-between">
               <div className="text-[13px] font-semibold">Mitigation Rules (Advisory)</div>
               <span className="mono text-[10px]" style={{ color: 'var(--text-3)' }}>executed: false</span>
@@ -523,10 +607,11 @@ export function AlertsTab({
                 <Copy size={12} /> Copy snippet
               </button>
               <a href={`/api/mitigation/pack/${ruleFmt}`} className="dg-btn px-2.5 py-1.5 text-[11px] inline-flex items-center gap-1.5 no-underline">
-                <Download size={12} /> Download pack
+                <Download size={12} /> Download all-alerts pack
               </a>
             </div>
           </div>
+        </div>
         </div>
       )}
     </div>

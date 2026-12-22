@@ -9,3 +9,4 @@ dist/
 var/
 web/node_modules/
 web/tsconfig.tsbuildinfo
+grill_lab/

@@ -176,7 +176,7 @@ class RuntimeConfig:
 
     @classmethod
     def from_file(cls, path: str | Path) -> "RuntimeConfig":
-        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        payload = json.loads(Path(path).read_text(encoding="utf-8-sig"))
         return cls.from_dict(payload)
 
     @classmethod

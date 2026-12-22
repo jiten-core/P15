@@ -287,16 +287,20 @@ def main(argv: list[str] | None = None) -> None:
     if not targets:
         parser.error("Provide --ip, --unblock, --alerts, or --list-audit.")
 
-    summary = process_targets(
-        targets,
-        backend=args.backend,
-        apply=args.apply,
-        confirm=args.confirm,
-        unblock=unblock,
-        allow_private=args.allow_private,
-        allowlist_path=Path(args.allowlist) if args.allowlist else None,
-        audit_path=audit_path,
-    )
+    try:
+        summary = process_targets(
+            targets,
+            backend=args.backend,
+            apply=args.apply,
+            confirm=args.confirm,
+            unblock=unblock,
+            allow_private=args.allow_private,
+            allowlist_path=Path(args.allowlist) if args.allowlist else None,
+            audit_path=audit_path,
+        )
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise SystemExit(2)
     print(json.dumps(summary, indent=2))
 
 

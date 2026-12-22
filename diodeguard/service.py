@@ -140,9 +140,11 @@ def _writable(path: Path) -> tuple[bool, str]:
     if path.exists():
         if path.is_dir():
             return False, f"{path} is a directory where a file is required"
-        return os.access(path, os.W_OK), f"{path} is not writable"
+        ok = os.access(path, os.W_OK)
+        return ok, ("ok" if ok else f"{path} is not writable")
     parent = _nearest_existing(path.parent)
-    return os.access(parent, os.W_OK), f"parent {parent} is not writable"
+    ok = os.access(parent, os.W_OK)
+    return ok, ("ok" if ok else f"parent {parent} is not writable")
 
 
 def _readable_dir(path: Path) -> tuple[bool, str]:

@@ -162,8 +162,12 @@ def main(argv: list[str] | None = None) -> None:
             input("Press Enter to close...")
         raise SystemExit(2)
 
-    cfg = ensure_runtime_dirs()
-    token_path = ensure_health_token()
+    if args.dry_run:
+        cfg = ROOT / "var" / "runtime_config.json"
+        token_path = ROOT / "var" / "state" / "health.token"
+    else:
+        cfg = ensure_runtime_dirs()
+        token_path = ensure_health_token()
     try:
         py = resolve_python_executable(ROOT)
     except RuntimeError as exc:
@@ -172,12 +176,13 @@ def main(argv: list[str] | None = None) -> None:
             input("Press Enter to close...")
         raise SystemExit(2)
 
-    log_path = ROOT / "var" / "logs" / "launcher.log"
-    with log_path.open("a", encoding="utf-8") as lf:
-        lf.write(
-            f"\n[{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}] "
-            f"frozen={is_frozen} root={ROOT} py={py} auto_iface={args.auto_interface} open_browser={args.open_browser}\n"
-        )
+    if not args.dry_run:
+        log_path = ROOT / "var" / "logs" / "launcher.log"
+        with log_path.open("a", encoding="utf-8") as lf:
+            lf.write(
+                f"\n[{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}] "
+                f"frozen={is_frozen} root={ROOT} py={py} auto_iface={args.auto_interface} open_browser={args.open_browser}\n"
+            )
 
     chosen_iface = args.live_interface
     if not chosen_iface and args.auto_interface:
