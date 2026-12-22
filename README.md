@@ -294,7 +294,7 @@ Stress overloading (`scripts/stress_benchmark.py --events 20000 --buffer-capacit
 
 ## Tests
 
-The pytest suite currently contains **219 tests** across 36 test modules (latest local run: `219 passed, 1 warning`). Coverage includes schema/normalization, golden regression, SHA-256 `prev_hash` forensics, streaming 5-tuple flow aggregation (`diodeguard/flow_agg.py`), pure-ACK & Wi-Fi false-positive guards, escalation-only deduplication, JA3/JA4/JA3S & QUIC long/short-header parsing, Windows `DLT_NULL` loopback capture, Suricata `eve.json` cross-sensor correlation, audited allowlist & triage persistence, loopback-only FastAPI + SSE console API (`tests/test_api.py`), optional `companion/` safety guardrails, Two-Stage Cascade & pure-Python GBDT parity (`0.0`), adapters (JSONL/PCAP/pcapng/NetFlow v5/v9/IPFIX/sFlow/Zeek/Suricata), collector/queue/retention/signing/health/worker/soak, and strict AST safety enforcement (`tests/test_safety.py`).
+The pytest suite currently contains **226 tests** across 36 test modules (latest local run: `226 passed, 1 warning`). Coverage includes schema/normalization, golden regression, SHA-256 `prev_hash` forensics, streaming 5-tuple flow aggregation (`diodeguard/flow_agg.py`), pure-ACK & Wi-Fi false-positive guards, escalation-only deduplication, JA3/JA4/JA3S & QUIC long/short-header parsing, Windows `DLT_NULL` loopback capture, Suricata `eve.json` cross-sensor correlation, audited allowlist & triage persistence, loopback-only FastAPI + SSE console API (`tests/test_api.py`), optional `companion/` safety guardrails, Two-Stage Cascade & pure-Python GBDT parity (`0.0`), adapters (JSONL/PCAP/pcapng/NetFlow v5/v9/IPFIX/sFlow/Zeek/Suricata), collector/queue/retention/signing/health/worker/soak, and strict AST safety enforcement (`tests/test_safety.py`).
 
 ```bash
 python -m pytest -q
@@ -369,7 +369,7 @@ P15/
     health_server.py
     train_models.py
     simulate_ml.py
-  tests/               # 219 tests across 36 test modules
+  tests/               # 226 tests across 36 test modules
   api/                 # loopback-only FastAPI + SSE server & live tshark streamer
   web/                 # React + Vite + TypeScript + Tailwind + Recharts SOC console
   companion/           # optional out-of-band firewall companion (outside diodeguard/)

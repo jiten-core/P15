@@ -29,7 +29,7 @@ This increment makes DiodeGuard easier to feed with real passive metadata, valid
 
 These are local checks on the repository machine; synthetic results are not production capacity or accuracy claims.
 
-- **Test suite:** `python -m pytest -q` → **`219 passed, 1 warning`**.
+- **Test suite:** `python -m pytest -q` → **`226 passed, 1 warning`**.
 - **Real-world & lab evidence:**
   - `var/datasets/mawi_2025_slice.pcap` (`147,778` real ISP packets): `325.35 pkt/s`, **`925.58 Mbps` represented**, `p95 = 4.40 ms`, `56.8 MB` RAM (`var/reports/mawi_bench.json`; post-v2.4.0 noise reduction emitted **`107` alerts = `0.072%`**, `1` `ddos`).
   - `var/spool/live_wifi.pcapng` (`676` real Wi-Fi packets) & live `v2.3.0+` Wi-Fi (`3,276` packets): **`0` parse errors, `0` false DDoS alerts**.

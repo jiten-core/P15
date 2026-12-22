@@ -19,7 +19,7 @@
 | 9 | **React + FastAPI Passive SOC** | Obsidian Dark/Light console at `http://127.0.0.1:8000` (SSE live stream, Streamlit fallback): Datadog-style stacked alert bars, Grouped Incidents (`×count`, `DG+S`), **Structured Alert JSON Viewer**, **Admin Visibility** legend, Wireshark-grade Explorer (`Flows ↔ Packets`, filter validation, `Follow Flow`, `0` payloads), **Local Storage Paths** table. | Live browser |
 | 10 | **Chain of Custody & Response** | Append-only SHA-256 `prev_hash` alert log (`var/state/alerts_live.jsonl`) + detached HMAC manifests + audited reversible allowlist (`var/state/allowlist.json`) + offline `nftables`/`iptables`/`Suricata`/`WinFW` rule packs (`advisory_only: true`, `executed: false`). | Alerts & Evidence + Benchmark tab |
 | 11 | **Safe Multi-Tier Attack Lab** | Tier 1: 12k heavy corpus + Suricata `eve.json` · Tier 2: Windows `127.0.0.1` loopback live capture (`DLT_NULL`, `291` pkts → `ddos`/`c2`/`recon`) · Tier 3: Isolated no-internet WSL2 netns (`10.99.0.0/24`). | [VM_LAB_GUIDE.md](VM_LAB_GUIDE.md) |
-| 12 | **Shipped & Verified (`v2.4.0`)** | One-command `.\install.ps1`, `.\start_soc.ps1`, `start_all.bat`, standalone **`DiodeGuard.exe`**. **`219` passed** pytest tests (including AST safety scan) · **`0` console / HTTP errors** in E2E browser audit. | GitHub Release `v2.4.0` |
+| 12 | **Shipped & Verified (`v2.5.0`)** | One-command `.\install.ps1`, `.\start_soc.ps1`, `start_all.bat`, standalone **`DiodeGuard.exe`**. **`226` passed** pytest tests (including AST safety scan) · **`0` console / HTTP errors** in E2E browser audit. | GitHub Release `v2.5.0` |
 
 ---
 

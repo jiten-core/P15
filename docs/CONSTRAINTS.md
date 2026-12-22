@@ -1,6 +1,6 @@
 # DiodeGuard — Architectural Constraint Compliance
 
-This one-page audit maps every requirement from the Problem Statement (*"AI-Based Detection of Cyber Threats in Unidirectional IP Traffic"*) directly to code and automated test evidence (`219 passed`).
+This one-page audit maps every requirement from the Problem Statement (*"AI-Based Detection of Cyber Threats in Unidirectional IP Traffic"*) directly to code and automated test evidence (`226 passed`).
 
 | Constraint | How DiodeGuard Enforces It | Automated Evidence |
 |---|---|---|

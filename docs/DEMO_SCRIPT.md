@@ -21,7 +21,7 @@ All data stays locally under the repo folder (`var/state/`, `var/spool/`, `var/u
 1. **0:00–0:30 — Safety Boundary & Live Wi-Fi Proof (`Monitor` tab)**
    - Point out the top bar: active mode (`LIVE NETWORK · 1-WAY`), real Sensor Health Strip (`tshark`, `spool`, `zeek`, `suricata`, `worker`, `disk`), `PASSIVE · NO DECRYPT · READ-ONLY` pill, `⌘K` Quick Search, and Dark/Light toggle.
    - Show live traffic scrolling on your own Wi-Fi/Ethernet via the monochrome rate curve + stacked alert histogram strip (zero floating scatter confetti). Point out **`0` false DDoS alerts** on normal HTTPS browsing.
-   - Mention AST safety enforcement (`tests/test_safety.py`, **`219 passed`** total).
+   - Mention AST safety enforcement (`tests/test_safety.py`, **`226 passed`** total).
 
 2. **0:30–1:15 — Real Multi-Sensor Lab (`Heavy Lab Corpus`)**
    - Click **Heavy Lab Corpus** in the left sidebar (`12,000`-packet labeled corpus + Suricata `eve.json`).
