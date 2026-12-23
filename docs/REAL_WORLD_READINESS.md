@@ -29,9 +29,9 @@ This increment makes DiodeGuard easier to feed with real passive metadata, valid
 
 These are local checks on the repository machine; synthetic results are not production capacity or accuracy claims.
 
-- **Test suite:** `python -m pytest -q` → **`226 passed, 1 warning`**.
+- **Test suite:** `python -m pytest --ignore=grill_lab -q` → **`238 passed, 1 warning`**.
 - **Real-world & lab evidence:**
-  - `var/datasets/mawi_2025_slice.pcap` (`147,778` real ISP packets): `325.35 pkt/s`, **`925.58 Mbps` represented**, `p95 = 4.40 ms`, `56.8 MB` RAM (`var/reports/mawi_bench.json`; `v2.5.0` `public_high_noise` cut first-10k alerts `10 → 5`).
+  - `var/datasets/mawi_2025_slice.pcap` (`147,778` real ISP packets): `325.35 pkt/s`, **`925.58 Mbps` represented**, `p95 = 4.40 ms`, `56.8 MB` RAM (`var/reports/mawi_bench.json`; `public_high_noise` cut first-10k alerts `10 → 5`).
   - `var/spool/live_wifi.pcapng` (`676` real Wi-Fi packets) & live `v2.3.0+` Wi-Fi (`3,276` packets): **`0` parse errors, `0` false DDoS alerts**.
   - `models_bundle/` (`9,720` rows, **`80.25%` real:** `IoT-23` + `CTU-13 S10` + `real-dga-674k` + `heavy_wire_corpus`, `122` features): Macro **F1 `0.9235`**, **PR-AUC `0.9684`**, **FPR `0.0049`** (`production_accuracy_claim: false`).
   - `api/` + `web/` React SOC: E2E browser verified in Dark & Light modes (`0` console errors, `0` HTTP 4xx/5xx); `diodeguard/correlator.py` (`DG+S` Suricata consensus) and `diodeguard/policy.py` (audited reversible allowlist + local triage) wired end-to-end.

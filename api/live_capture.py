@@ -265,6 +265,7 @@ class LiveCaptureStream:
             return
 
         assert proc.stdout is not None
+        last_pruned_sec = 0
         for line in proc.stdout:
             if self._stop.is_set():
                 break
@@ -311,6 +312,7 @@ class LiveCaptureStream:
 
             ev_type = "dns" if dns_q else ("quic" if "QUIC" in proto else "flow")
             norm_proto = "TCP" if parts[5] or parts[6] else ("UDP" if parts[7] or parts[8] else proto[:6])
+            alerts_to_persist: list[dict[str, Any]] = []
             with self.lock:
                 self.flow_seq += 1
                 ev: dict[str, Any] = {
@@ -350,29 +352,43 @@ class LiveCaptureStream:
                         if a.get(meta_key) is None and ev.get(meta_key) is not None:
                             a[meta_key] = ev[meta_key]
                     self.alerts.append(a)
-                    try:
-                        if self._alert_sink is None:
-                            self._alert_sink = JSONLAlertSink(self.alert_log_path, append=True, hash_chain=True)
-                        self._alert_sink.write(a)
-                    except Exception:
-                        pass
+                    alerts_to_persist.append(a)
 
-                sec = int(time.time())
-                bkt = self.rate_buckets.setdefault(sec, {"packets": 0.0, "bytes": 0.0})
-                bkt["packets"] += 1.0
-                bkt["bytes"] += frame_len
+                now_f = time.time()
+                sec = int(now_f)
+                bkt = self.rate_buckets.get(sec)
+                if bkt is None:
+                    self.rate_buckets[sec] = {"packets": 1.0, "bytes": frame_len}
+                else:
+                    bkt["packets"] += 1.0
+                    bkt["bytes"] += frame_len
                 self.total_packets += 1
                 self.total_bytes += frame_len
-                self.last_packet_at = time.time()
+                self.last_packet_at = now_f
 
-                # Prune old seconds beyond window_seconds + 5.
-                cutoff = sec - (self.window_seconds + 5)
-                stale = [k for k in self.rate_buckets if k < cutoff]
-                for k in stale:
-                    del self.rate_buckets[k]
+                # Prune old seconds once per second (never per-packet).
+                if sec != last_pruned_sec:
+                    last_pruned_sec = sec
+                    cutoff = sec - (self.window_seconds + 5)
+                    for k in [k for k in self.rate_buckets if k < cutoff]:
+                        del self.rate_buckets[k]
 
+            # Write SHA-256 chained alert JSONL OUTSIDE self.lock so disk I/O
+            # never stalls the packet capture loop or API reads.
+            if alerts_to_persist:
+                try:
+                    if self._alert_sink is None:
+                        self._alert_sink = JSONLAlertSink(self.alert_log_path, append=True, hash_chain=True)
+                    for a in alerts_to_persist:
+                        self._alert_sink.write(a)
+                except Exception:
+                    pass
+
+        rc = proc.poll()
         with self.lock:
             self.running = False
+            if not self._stop.is_set() and rc not in (None, 0):
+                self.error = f"tshark exited unexpectedly (code {rc})"
 
     def rolling_rate_series(self) -> list[dict[str, Any]]:
         """Return a continuous 1s-resolution array across the last window_seconds

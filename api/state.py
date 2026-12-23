@@ -1338,10 +1338,22 @@ class DiodeGuardAPIState:
                     "tick_events": self.tick_events,
                 }
 
-            alerts_payload = self.get_alerts(time_window=time_window, multi_sensor_only=multi_sensor_only)
-            alerts = alerts_payload["alerts"]
             all_alerts = self._enriched_alerts()
-            grouped_incidents = self._build_incidents(list(reversed(alerts)))
+            filtered_alerts = all_alerts
+            if multi_sensor_only:
+                filtered_alerts = [a for a in filtered_alerts if a.get("multi_sensor_confirmed")]
+            win_map = {"1m": 60.0, "5m": 300.0, "15m": 900.0}
+            win_s = win_map.get(str(time_window or "all").lower())
+            if win_s is not None and filtered_alerts:
+                epochs = [ep for a in filtered_alerts if (ep := parse_alert_epoch(a.get("timestamp"))) is not None]
+                if epochs:
+                    cutoff = max(epochs) - win_s
+                    filtered_alerts = [
+                        a for a in filtered_alerts
+                        if (ep := parse_alert_epoch(a.get("timestamp"))) is None or ep >= cutoff
+                    ]
+            alerts = list(reversed(filtered_alerts))
+            grouped_incidents = self._build_incidents(filtered_alerts)
             actionable_incidents = [i for i in grouped_incidents if i["triage_state"] == "open"]
             open_alerts = [
                 a for a in alerts
@@ -1353,8 +1365,6 @@ class DiodeGuardAPIState:
             confirmed = sum(1 for a in open_alerts if a.get("multi_sensor_confirmed"))
 
             pts = timeline_points(open_alerts)
-            win_map = {"1m": 60.0, "5m": 300.0, "15m": 900.0}
-            win_s = win_map.get(str(time_window or "all").lower())
             if win_s is not None and not is_live and (rate or pts):
                 eps = [p["epoch"] for p in rate if p.get("epoch") is not None] + [
                     p["epoch"] for p in pts if p.get("epoch") is not None

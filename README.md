@@ -69,7 +69,7 @@ The synthetic demo fixture is simulated traffic, not live production traffic. He
 - Detector classes implement a common interface returning threat class, raw score/confidence, severity, evidence dictionary, reason, detector id, and model version.
 - MVP detectors cover all six classes: `ddos.rolling_window`, `recon.scan_fanout`, `c2.beacon_periodicity`, `dns.entropy_ngram`, `tls.metadata_rarity`, `exfil.directional_ratio`.
 - TLS metadata alerts require explicit rarity or correlated signals (fingerprint novelty + destination novelty + timing/size anomaly); they are risk indicators, never malware verdicts or payload inspection. Fingerprint alone is not a malware verdict.
-- **Detection profiles (`v2.5.0`):** `PipelineConfig.detection_profile` supports **`standard`** (fixtures & golden tests), **`balanced_live`** (home Wi-Fi / mobile hotspot), and **`public_high_noise`** (shared campus/airport/govt Wi-Fi with multicast/discovery exclusion, longer warm-up, higher NAT fan-out/exfil floors). Every alert includes `triggered_rule`, `why_it_fired`, and `suggested_next_step`.
+- **Detection profiles (`v2.5.0`–`v2.7.1`):** `PipelineConfig.detection_profile` supports **`standard`** (fixtures & golden tests), **`balanced_live`** (home Wi-Fi / mobile hotspot), and **`public_high_noise`** (shared campus/airport/govt Wi-Fi with multicast/discovery exclusion, longer warm-up, higher NAT fan-out/exfil floors). Every alert includes `triggered_rule`, `why_it_fired` (integer source counts), and `suggested_next_step`.
 - **Alert deduplication** uses deterministic keys with a configurable fixed suppression window, `repeat_count`, escalation-only re-emit, and bounded key state; suppressed duplicates are counted.
 - `JSONLAlertSink` writes validated append-only JSONL locally.
 
@@ -286,7 +286,7 @@ Three additional fresh isolated sustained timing-only runs measured **5,334, 5,5
 
 A deterministic 20,000-event synthetic corpus benchmark (`--synthetic-events 20000`, seed 1337) measured 20,000 events, 1,918 alerts, 702.83 events/sec, p50/p95/p99/max latency 1.116 / 2.510 / 3.529 / 7.478 ms, 1.48 represented Mbps, 28.46 s wall time, 27.92 CPU seconds, and 25.7 MB peak Python memory. The p95 latency target is met, but the 5,000 events/sec throughput target is **not** met on that high-diversity synthetic workload, which churns state and evicts keys more than the repeated fixture. Do not generalize either result beyond its workload.
 
-**Real-world MAWI 2025 ISP backbone benchmark (`var/reports/mawi_bench.json`, `var/datasets/mawi_2025_slice.pcap`):** `147,778` real backbone packets (`10.95 MB` PCAP, `1.063s` capture span) measured **`325.35` events/sec** raw PCAP, **`925.58 Mbps` represented**, `p50=2.95 ms`, **`p95=4.40 ms`**, `p99=6.28 ms`, `56.8 MB` peak RAM (`315` alerts emitted / `188,489` suppressed). **Profile comparison (`v2.5.0`):** `live_wifi.pcapng` (676 pkts) → **`0` / `0` / `0`** alerts; live shared Wi-Fi via `tshark` → **`89 → 0` actionable** (`2` muted); `heavy_labeled.pcap` (12,000 pkts) → **`170` (`standard`) / `85` (`balanced_live`, -50%) / `33` (`public_high_noise`, -80.6%)**; `mawi_2025_slice.pcap` (first 10k pkts) → **`10` (`standard`) / `10` (`balanced_live`) / `5` (`public_high_noise`, -50%)**.
+**Real-world MAWI 2025 ISP backbone benchmark (`var/reports/mawi_bench.json`, `var/datasets/mawi_2025_slice.pcap`):** `147,778` real backbone packets (`10.95 MB` PCAP, `1.063s` capture span) measured **`325.35` events/sec** raw PCAP, **`925.58 Mbps` represented**, `p50=2.95 ms`, **`p95=4.40 ms`**, `p99=6.28 ms`, `56.8 MB` peak RAM (`315` alerts emitted / `188,489` suppressed). **Profile comparison:** `live_wifi.pcapng` (676 pkts) → **`0` / `0` / `0`** alerts; live shared Wi-Fi via `tshark` → **`89 → 0` actionable** (`2` muted); `heavy_labeled.pcap` (12,000 pkts) → **`170` (`standard`) / `85` (`balanced_live`, -50%) / `33` (`public_high_noise`, -80.6%)**; `mawi_2025_slice.pcap` (first 10k pkts) → **`10` (`standard`) / `10` (`balanced_live`) / `5` (`public_high_noise`, -50%)**. **Independent 895-event virtual network (`v2.6.0` grill):** `balanced_live` → `6/6` classes, **`1.54%`** benign FPR (`6,459.9 ev/s`, `p95=0.257 ms`); `public_high_noise` → `6/6` classes, **`0.00%`** benign FPR (`5,011.6 ev/s`, `p95=0.501 ms`).
 
 Stress overloading (`scripts/stress_benchmark.py --events 20000 --buffer-capacity 64 --max-events 512 --max-keys 256`, synthetic) demonstrated:
 - Overload: offered 256 events to a capacity-64 buffer → 64 buffered, **192 dropped**, `degraded=true`; draining processed the 64 buffered events (4 alerts) and kept queue depth 0.
@@ -295,7 +295,7 @@ Stress overloading (`scripts/stress_benchmark.py --events 20000 --buffer-capacit
 
 ## Tests
 
-The pytest suite currently contains **226 tests** across 36 test modules (latest local run: `226 passed, 1 warning`). Coverage includes schema/normalization, golden regression, SHA-256 `prev_hash` forensics, streaming 5-tuple flow aggregation (`diodeguard/flow_agg.py`), pure-ACK & Wi-Fi false-positive guards, escalation-only deduplication, JA3/JA4/JA3S & QUIC long/short-header parsing, Windows `DLT_NULL` loopback capture, Suricata `eve.json` cross-sensor correlation, audited allowlist & triage persistence, loopback-only FastAPI + SSE console API (`tests/test_api.py`), optional `companion/` safety guardrails, Two-Stage Cascade & pure-Python GBDT parity (`0.0`), adapters (JSONL/PCAP/pcapng/NetFlow v5/v9/IPFIX/sFlow/Zeek/Suricata), collector/queue/retention/signing/health/worker/soak, and strict AST safety enforcement (`tests/test_safety.py`).
+The pytest suite currently contains **238 tests** across 37 test modules (latest local run: `238 passed, 1 warning` with `python -m pytest --ignore=grill_lab -q`). Coverage includes schema/normalization, golden regression, SHA-256 `prev_hash` forensics, streaming 5-tuple flow aggregation (`diodeguard/flow_agg.py`), pure-ACK & Wi-Fi false-positive guards, escalation-only deduplication, JA3/JA4/JA3S & QUIC long/short-header parsing, Windows `DLT_NULL` loopback capture, Suricata `eve.json` cross-sensor correlation, audited allowlist & live incident triage persistence (`incident|{class}|{src}|{dst}`), loopback-only FastAPI + SSE console API (`tests/test_api.py`), optional `companion/` safety guardrails, Two-Stage Cascade & pure-Python GBDT parity (`0.0`), adapters (JSONL/PCAP/pcapng/NetFlow v5/v9/IPFIX/sFlow/Zeek/Suricata), collector/queue/retention/signing/health/worker/soak, and strict zero-network AST safety enforcement across all **46/46** core files (`tests/test_safety.py`).
 
 ```bash
 python -m pytest -q
@@ -370,7 +370,7 @@ P15/
     health_server.py
     train_models.py
     simulate_ml.py
-  tests/               # 226 tests across 36 test modules
+  tests/               # 238 tests across 37 test modules
   api/                 # loopback-only FastAPI + SSE server & live tshark streamer
   web/                 # React + Vite + TypeScript + Tailwind + Recharts SOC console
   companion/           # optional out-of-band firewall companion (outside diodeguard/)

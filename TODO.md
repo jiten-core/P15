@@ -141,7 +141,7 @@ Tracks implementation of `docs/TAD.md` (v0.1) one section at a time, including t
 - [x] Deployment boundary / operations documentation (`docs/OPERATIONS.md`), sample config, config-driven `WorkerRuntime`, and example run script (`scripts/example_operations.py`)
 
 ### E. Closeout
-- [x] Full test suite (latest **`226 passed`** across 36 modules, including API, noise reduction, Suricata correlator, policy, GBDT/cascade, loopback lab, companion guardrails, and AST safety tests), CLI replay, feature export, benchmark, and E2E browser verification
+- [x] Full test suite (latest **`238 passed`** across 37 modules, including API, noise reduction, Suricata correlator, policy, GBDT/cascade, loopback lab, companion guardrails, live triage filtering, and strict 46/46 AST safety tests), CLI replay, feature export, benchmark, and E2E browser verification
 - [x] Update README / TAD implementation notes / demo script with all new capabilities and honest limitations
 - [x] Commit local roadmap work with a clear message
 - [x] Remote push / PR #1 merge / GitHub issue closeout (`origin/main` pushed through `34666ef`, PR #1 merged, issue #2 closed)
@@ -153,7 +153,7 @@ Tracks implementation of `docs/TAD.md` (v0.1) one section at a time, including t
 - [x] Service operations hardening: read-only preflight (`scripts/preflight.py`), rotating logs, cross-process single-instance lock, disk-free guard, per-cycle error containment/degraded reasons, graceful SIGTERM/SIGINT/SIGBREAK shutdown; generated systemd/Windows service definitions (`scripts/render_service.py`, never installs/elevates)
 - [x] Deterministic synthetic soak/continuity harness (`diodeguard/soak.py`, `scripts/soak_test.py`) for latency/memory/bounded-state/alert-invariant/checkpoint-restore checks
 - [x] Loopback-only health endpoint optional bearer auth (`--token`, `--token-file`, `DIODEGUARD_HEALTH_TOKEN`) and optional user-supplied TLS (>= 1.2), preserving read-only `GET`/`HEAD`
-- [x] Local verification: **`226 passed`**; smoke checks passed for CLI demo, Zeek strict validation + CEF export, preflight/worker/SIEM/health, soak continuity/invariants, health bearer auth + local TLS, synthetic ML simulation CLI/report, and Streamlit AppTest (64/64 events, 10 alerts, 0 exceptions)
+- [x] Local verification: **`238 passed`**; smoke checks passed for CLI demo, Zeek strict validation + CEF export, preflight/worker/SIEM/health, soak continuity/invariants, health bearer auth + local TLS, synthetic ML simulation CLI/report, and Streamlit AppTest (64/64 events, 10 alerts, 0 exceptions)
 - [x] Documentation updated: README, OPERATIONS, SECURITY_REVIEW, runtime config example, TAD/ARCHITECTURE/DEMO_SCRIPT notes, and new `docs/REAL_WORLD_READINESS.md`
 - [x] Remote push / PR #1 merge / GitHub issue closeout for this increment (`origin/main` pushed, PR #1 merged, issue #2 closed)
 
@@ -162,7 +162,7 @@ Tracks implementation of `docs/TAD.md` (v0.1) one section at a time, including t
 - [x] Dashboard replay refactor: auto-detected replay formats, event caps/truncation acknowledgement, metadata history, alert filters, filtered JSONL download, and content-hashed upload staging for `.pcap`/`.pcapng`/`.cap` under a 100 MiB cap (local temp copy only)
 - [x] Redesigned dark SOC-style Streamlit console with five tabs: Monitor, Alerts & Evidence, Traffic & Captures (Wireshark-style metadata explorer, no payload columns), AI / ML Lab, Benchmark & Safety
 - [x] Synthetic ML simulation module (`diodeguard/models/simulation.py`) and CLI (`scripts/simulate_ml.py`) with per-class advisory scores, synthetic validation metrics, feature coverage, `production_accuracy_claim: false`, and JSON report export; never alters heuristic alerts
-- [x] Tests added: `tests/test_ml_simulation.py` plus pcapng/dashboard replay/upload-staging coverage (current suite: **`226 passed`** across 36 modules)
+- [x] Tests added: `tests/test_ml_simulation.py` plus pcapng/dashboard replay/upload-staging coverage (current suite: **`238 passed`** across 37 modules)
 - [x] Docs updated for pcapng, dashboard, ML simulation, and latest test counts
 
 ### H. Vercel-style light/dark UI and richer dashboard data (problem-statement alignment)
@@ -187,22 +187,23 @@ Tracks implementation of `docs/TAD.md` (v0.1) one section at a time, including t
 - [x] Persist light/dark preference per user via `st.query_params["theme"]` so refreshes preserve the chosen mode
 - [x] Offline advisory mitigation recommendations (`format_advisory_mitigation` in `diodeguard/exporters.py`, displayed read-only in Alerts & Evidence; never executes or pushes inline blocks across the one-way boundary)
 
-### J. React + FastAPI SOC, Noise Reduction & Real-Data Upgrade (`v2.0.0`–`v2.5.0`)
+### J. React + FastAPI SOC, Noise Reduction & Real-Data Upgrade (`v2.0.0`–`v2.7.1`)
 - [x] Real-data model bundle `models_bundle/` (`9,720` rows, `80.25%` real: IoT-23 + CTU-13 S10 + real 25-family DGA + heavy wire PCAP, `122` features, Macro F1 `0.9235`, PR-AUC `0.9684`, `production_accuracy_claim: false`)
 - [x] Pure-JSON 25-family DGA GBDT (`models_bundle/dga_gbdt.json`, `0.0` sklearn parity) + benign-only Exfiltration `IsolationForest` (`var/reports/exfil_iforest.json`) + Two-Stage Cascade telemetry
 - [x] Suricata `eve.json` adapter (`diodeguard/adapters/suricata.py`), cross-sensor correlator (`diodeguard/correlator.py`), audited allowlist & triage feedback (`diodeguard/policy.py`), Tranco + abuse.ch JA3 intel (`diodeguard/intel.py`)
 - [x] Streaming 5-tuple flow aggregator (`diodeguard/flow_agg.py`), pure-ACK filtering, live Wi-Fi/Google IPv6 DDoS & 27ms beacon & allowlisted DNS FP fixes, IPv6 bracketing, escalation-only deduplication
-- [x] **3 detection profiles (`v2.5.0`):** `standard | balanced_live | public_high_noise` across all 6 detectors, CLI/validation `--profile`, eTLD+1 CDN allowlist, mDNS `.local` & UDP/53 reply guards, baseline warm-up (`baseline_learning`), `triggered_rule`/`why_it_fired`/`suggested_next_step`, composite risk ranking, and reversible **Public Wi-Fi preset**
-- [x] Loopback-only FastAPI + SSE server (`api/`) & airy React + Vite + TypeScript SOC (`web/`) with borderless 4-KPI strip, 1-line MITRE strip, monochrome curve + alert histogram, **Protocol Mix** donut & **Alerts by Class** bar, 5 incident tabs (`Actionable · Baseline · Muted · Escalated · All`), slide-over drawers, collapsible sidebar, SSE pill, URL sync, 5s Undo toast, keyboard shortcuts, and **Local Storage Paths** (`GET /api/storage`)
+- [x] **3 detection profiles:** `standard | balanced_live | public_high_noise` across all 6 detectors, CLI/validation `--profile`, eTLD+1 CDN allowlist, mDNS `.local` & UDP/53 reply guards, baseline warm-up (`baseline_learning`), `triggered_rule`/`why_it_fired`/`suggested_next_step`, composite risk ranking, and reversible **Public Wi-Fi preset**
+- [x] Loopback-only FastAPI + SSE server (`api/`) & airy React + Vite + TypeScript SOC (`web/`) with borderless 4-KPI strip, 1-line MITRE strip, zero-filled monochrome curve + alert histogram (zero confetti), **Protocol Mix** donut & **Alerts by Class** bar, 5 incident tabs (`Actionable · Baseline · Muted · Escalated · All`), slide-over drawers, collapsible sidebar, SSE pill, URL sync, 5s Undo toast, keyboard shortcuts, and **Local Storage Paths** (`GET /api/storage`)
 - [x] Local-only storage paths (`var/uploads/`, `var/exports/`, SHA-256 live alert log `var/state/alerts_live.jsonl`), one-command launchers (`install.ps1`, `start_soc.ps1`, `start_all.bat`, `stop_all.bat`, `dist/DiodeGuard.exe`), and safe labs (`scripts/lab/loopback_lab.py`, `scripts/lab/wsl_netns_lab.sh`)
-- [x] Full verification (`226 passed`, `live_wifi.pcapng` `0` FP, live shared Wi-Fi `89 → 0` actionable, `heavy_labeled.pcap` `170 → 85 → 33`, `mawi_2025_slice.pcap` 10k `10 → 5`) and GitHub Release **`v2.5.0`**
+- [x] **`v2.6.0`–`v2.7.1` polish & reliability:** strict zero-network core (**46/46** files — moved `urllib.request` to `api/copilot_client.py`), complete release zip data/reports, simplified sidebar (`Live Network` / `Full 6-Class Demo` / `Upload PCAP`), Nmap-style preset pills, `/api/health` startup polling (`scripts/start_soc.py`), `1.0s` SSE + `3.0s` sensor cache, safe `health.json` parsing (`dashboard/logic.py`), live incident-scoped `False Pos`/`Ack`/`Mute` filtering, `fmtDuration` (`3m 60s → 4m`), integer `unique_sources` formatting
+- [x] Full verification (**`238 passed`**, `0` frontend build errors, `live_wifi.pcapng` `0` FP, independent virtual net `balanced_live` `1.54%` FPR / `public_high_noise` `0.00%` FPR, `heavy_labeled.pcap` `170 → 85 → 33`, `mawi_2025_slice.pcap` 10k `10 → 5`) and GitHub Release **`v2.7.1`**
 
-### K. Truly Open Follow-Ups (Post-`v2.5.0`)
+### K. Truly Open Follow-Ups (Post-`v2.7.1`)
 - [ ] Replace remaining `heavy_wire_corpus` (`1,920` rows: `encrypted_session_anomaly`, `data_exfiltration`) with real labeled modern TLS 1.3 / QUIC malware & enterprise exfiltration PCAPs (then evaluate optional 1D-CNN)
 - [ ] Add upstream Zeek/Suricata or horizontal sharding deployment profile for sustained 1 Gbps+ links (single-core raw Python PCAP parsing measures ~`325 pkt/s` on MAWI 2025)
 - [ ] Optional enclave auth/RBAC, KMS/HSM signing & automated TLS cert rotation (if exposed beyond loopback)
 
-## v2.5.0 Primary React + FastAPI SOC & Audit Fixes
+## v2.7.1 Primary React + FastAPI SOC & Audit Fixes
 - [x] Primary FastAPI + SSE loopback SOC (`api/server.py`, `api/state.py`, `api/live_capture.py`) served on `http://127.0.0.1:8000`
 - [x] React 19 + TypeScript + Vite + Tailwind + Recharts SOC console (`web/`) with Streamlit (`dashboard/`) retained as fallback
 - [x] Multi-sensor correlation (`diodeguard/correlator.py`), offline intel (`diodeguard/intel.py`), policy/allowlist (`diodeguard/policy.py`), and 3 detection profiles (`standard`, `balanced_live`, `public_high_noise`)
