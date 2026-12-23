@@ -422,6 +422,7 @@ export function TrafficTab({ initialFollowFlow, onClearFollowFlow, initialFilter
                   <td className="py-1.5 pr-3 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                     <div className="inline-flex gap-0.5">
                       <button onClick={() => commitFilter(`ip.src == ${p.src_ip}`)} className="dg-btn px-1.5 py-0.5 text-[9.5px] cursor-pointer" title="Filter Src IP">S</button>
+                      <button onClick={() => commitFilter(`ip.src != ${p.src_ip}`)} className="dg-btn px-1.5 py-0.5 text-[9.5px] cursor-pointer" title="Exclude Src IP (!=)">−</button>
                       <button onClick={() => commitFilter(`ip.dst == ${p.dst_ip}`)} className="dg-btn px-1.5 py-0.5 text-[9.5px] cursor-pointer" title="Filter Dst IP">D</button>
                       {p.tls_ja4 && (
                         <button onClick={() => commitFilter(`tls.ja4 contains ${p.tls_ja4}`)} className="dg-btn px-1.5 py-0.5 text-[9.5px] cursor-pointer" title="Filter JA4 fingerprint">J</button>

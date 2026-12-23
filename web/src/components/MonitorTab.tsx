@@ -33,6 +33,7 @@ interface Props {
   onFollowFlow: (flowKey: string) => void
   onJumpClass: (threatClass: string) => void
   onJumpTrafficFilter: (expr: string) => void
+  onResetTimeline?: () => Promise<void>
   onCopy: (msg: string) => void
 }
 
@@ -66,6 +67,7 @@ export function MonitorTab({
   onFollowFlow,
   onJumpClass,
   onJumpTrafficFilter,
+  onResetTimeline,
   onCopy,
 }: Props) {
   const [drawerId, setDrawerId] = useState<string | null>(null)
@@ -196,7 +198,38 @@ export function MonitorTab({
     else if (sev === 'medium') target.medium += 1
     else target.low += 1
   }
-  const chartData = Array.from(bucketMap.values()).sort((a, b) => a.epoch - b.epoch)
+  const rawChart = Array.from(bucketMap.values()).sort((a, b) => a.epoch - b.epoch)
+  // Zero-fill quiet gaps > 10s so the line drops cleanly to 0 instead of holding flat across idle periods.
+  const chartData: typeof rawChart = []
+  for (let i = 0; i < rawChart.length; i += 1) {
+    const cur = rawChart[i]
+    if (i > 0) {
+      const prev = rawChart[i - 1]
+      if (prev.epoch > 0 && cur.epoch > 0 && cur.epoch - prev.epoch > 10) {
+        chartData.push({
+          label: shortTime(new Date((prev.epoch + 5) * 1000).toISOString()),
+          epoch: prev.epoch + 5,
+          rate: 0,
+          critical: 0,
+          high: 0,
+          medium: 0,
+          low: 0,
+        })
+        if (cur.epoch - prev.epoch > 20) {
+          chartData.push({
+            label: shortTime(new Date((cur.epoch - 5) * 1000).toISOString()),
+            epoch: cur.epoch - 5,
+            rate: 0,
+            critical: 0,
+            high: 0,
+            medium: 0,
+            low: 0,
+          })
+        }
+      }
+    }
+    chartData.push(cur)
+  }
   const maxAlertStack = Math.max(1, ...chartData.map((d) => d.critical + d.high + d.medium + d.low))
 
   const protocolMix = data.protocol_mix || []
@@ -308,6 +341,15 @@ export function MonitorTab({
               <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-sm" style={{ background: 'var(--crit)' }} />Crit</span>
               <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-sm" style={{ background: 'var(--high)' }} />High</span>
               <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-sm" style={{ background: 'var(--med)' }} />Med</span>
+              {onResetTimeline && (
+                <button
+                  onClick={() => void onResetTimeline()}
+                  className="dg-btn px-2 py-0.5 text-[10px] mono cursor-pointer"
+                  title="Clear current timeline buffer and start fresh"
+                >
+                  Clear
+                </button>
+              )}
             </div>
           </div>
           <div className="h-[244px] w-full">
@@ -316,7 +358,7 @@ export function MonitorTab({
                 <ComposedChart data={chartData} margin={{ top: 8, right: 8, bottom: 2, left: -12 }}>
                   <CartesianGrid stroke="var(--grid)" vertical={false} />
                   <XAxis dataKey="label" tick={{ fill: 'var(--text-3)', fontSize: 10.5 }} axisLine={{ stroke: 'var(--border)' }} tickLine={false} minTickGap={34} />
-                  <YAxis yAxisId="rate" tick={{ fill: 'var(--text-3)', fontSize: 10.5 }} axisLine={false} tickLine={false} />
+                  <YAxis yAxisId="rate" domain={[0, 'auto']} tick={{ fill: 'var(--text-3)', fontSize: 10.5 }} axisLine={false} tickLine={false} />
                   <YAxis yAxisId="alerts" orientation="right" hide domain={[0, maxAlertStack * 4]} />
                   <Tooltip
                     content={({ active, payload }) => {
@@ -352,7 +394,6 @@ export function MonitorTab({
                     stroke="var(--chart-line)"
                     strokeWidth={1.8}
                     fill="var(--chart-fill)"
-                    connectNulls
                     isAnimationActive={false}
                   />
                 </ComposedChart>

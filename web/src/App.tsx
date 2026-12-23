@@ -65,6 +65,7 @@ export function App() {
   const [cmdOpen, setCmdOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [advOpen, setAdvOpen] = useState(false)
+  const [moreSourcesOpen, setMoreSourcesOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => window.innerWidth >= 1120)
   const [sensorMenuOpen, setSensorMenuOpen] = useState(false)
   const [sseState, setSseState] = useState<'live' | 'reconnecting' | 'paused'>('reconnecting')
@@ -460,23 +461,30 @@ export function App() {
               <div>
                 <div className="text-[10px] uppercase tracking-wider px-2 mb-1.5" style={{ color: 'var(--text-3)' }}>Source</div>
                 <div className="space-y-0.5">
-                  {(overview?.sources || []).map((src) => {
-                    const active = overview?.source.id === src.id
-                    return (
-                      <button
-                        key={src.id}
-                        onClick={() => handleSelectSource(src.id, src.label)}
-                        className="w-full text-left px-2 py-1.5 rounded-md text-[12px] cursor-pointer truncate transition-colors"
-                        style={{
-                          background: active ? 'var(--surface-2)' : 'transparent',
-                          color: active ? 'var(--text)' : 'var(--text-2)',
-                          fontWeight: active ? 500 : 400,
-                        }}
-                      >
-                        {src.label}
-                      </button>
-                    )
-                  })}
+                  {(overview?.sources || [])
+                    .filter((src) => src.id === 'live_network' || src.id === 'demo_fixture')
+                    .map((src) => {
+                      const active = overview?.source.id === src.id
+                      const displayLabel = src.id === 'demo_fixture' ? 'Full 6-Class Demo' : src.label
+                      return (
+                        <button
+                          key={src.id}
+                          onClick={() => {
+                            if (src.id === 'live_network' && timeWindow === 'all') setTimeWindow('1m')
+                            else if (src.id === 'demo_fixture' && timeWindow !== 'all') setTimeWindow('all')
+                            void handleSelectSource(src.id, displayLabel)
+                          }}
+                          className="w-full text-left px-2 py-1.5 rounded-md text-[12px] cursor-pointer truncate transition-colors"
+                          style={{
+                            background: active ? 'var(--surface-2)' : 'transparent',
+                            color: active ? 'var(--text)' : 'var(--text-2)',
+                            fontWeight: active ? 500 : 400,
+                          }}
+                        >
+                          {displayLabel}
+                        </button>
+                      )
+                    })}
                   <button
                     onClick={() => fileRef.current?.click()}
                     className="w-full text-left px-2 py-1.5 rounded-md text-[12px] flex items-center gap-1.5 cursor-pointer"
@@ -484,6 +492,35 @@ export function App() {
                   >
                     <Upload size={12} /> Upload PCAP
                   </button>
+                  {(overview?.sources || []).some((src) => src.id !== 'live_network' && src.id !== 'demo_fixture') && (
+                    <button
+                      onClick={() => setMoreSourcesOpen((o) => !o)}
+                      className="w-full text-left px-2 py-1 text-[10.5px] flex items-center gap-1 cursor-pointer"
+                      style={{ color: 'var(--text-3)' }}
+                    >
+                      {moreSourcesOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />} More sources
+                    </button>
+                  )}
+                  {moreSourcesOpen &&
+                    (overview?.sources || [])
+                      .filter((src) => src.id !== 'live_network' && src.id !== 'demo_fixture')
+                      .map((src) => {
+                        const active = overview?.source.id === src.id
+                        return (
+                          <button
+                            key={src.id}
+                            onClick={() => void handleSelectSource(src.id, src.label)}
+                            className="w-full text-left pl-4 pr-2 py-1 rounded-md text-[11.5px] cursor-pointer truncate transition-colors"
+                            style={{
+                              background: active ? 'var(--surface-2)' : 'transparent',
+                              color: active ? 'var(--text)' : 'var(--text-3)',
+                              fontWeight: active ? 500 : 400,
+                            }}
+                          >
+                            {src.label}
+                          </button>
+                        )
+                      })}
                   <input
                     ref={fileRef}
                     type="file"
@@ -559,17 +596,24 @@ export function App() {
 
               <div className="space-y-2 pt-3" style={{ borderTop: '1px solid var(--border)' }}>
                 <div className="text-[10px] uppercase tracking-wider px-2" style={{ color: 'var(--text-3)' }}>Profile</div>
-                <div className="px-1">
-                  <select
-                    value={overview?.detection_profile || overview?.sensitivity_profile || 'balanced_live'}
-                    onChange={(e) => void handleSelectProfile(e.target.value as 'standard' | 'balanced_live' | 'public_high_noise')}
-                    className="dg-btn w-full px-2 py-1 text-[11px] mono outline-none cursor-pointer"
-                    aria-label="Detection profile"
-                  >
-                    <option value="standard">Standard (Lab / Fixtures)</option>
-                    <option value="balanced_live">Balanced (Home Wi-Fi)</option>
-                    <option value="public_high_noise">High Noise (Public Wi-Fi)</option>
-                  </select>
+                <div className="flex flex-wrap gap-1 px-1" role="group" aria-label="Detection profile presets">
+                  {([
+                    ['balanced_live', 'Home Wi-Fi'],
+                    ['public_high_noise', 'Public Wi-Fi'],
+                    ['standard', 'Demo'],
+                  ] as const).map(([val, lbl]) => {
+                    const active = (overview?.detection_profile || overview?.sensitivity_profile || 'balanced_live') === val
+                    return (
+                      <button
+                        key={val}
+                        onClick={() => void handleSelectProfile(val)}
+                        className={active ? 'dg-btn-primary px-2 py-1 text-[10.5px] cursor-pointer' : 'dg-btn px-2 py-1 text-[10.5px] cursor-pointer'}
+                        title={`Switch detection profile to ${val}`}
+                      >
+                        {lbl}
+                      </button>
+                    )
+                  })}
                 </div>
                 <label className="flex items-center justify-between px-2 pt-0.5 text-[11px] cursor-pointer" style={{ color: 'var(--text-2)' }}>
                   <span title="Audited, reversible allowlist for multicast, mDNS/SSDP/LLMNR, DHCP, NTP, and top CDN eTLD+1.">Public Wi-Fi preset</span>
@@ -685,6 +729,11 @@ export function App() {
                     onFollowFlow={handleFollowFlow}
                     onJumpClass={handleJumpClass}
                     onJumpTrafficFilter={handleJumpTrafficFilter}
+                    onResetTimeline={async () => {
+                      await api.replayControl('reset')
+                      setOverview(await api.overview(timeWindow, multiSensorOnly))
+                      flash('Timeline cleared')
+                    }}
                     onCopy={flash}
                   />
                 )}
