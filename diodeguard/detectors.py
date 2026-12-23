@@ -368,12 +368,12 @@ class ReconnaissanceDetector(Detector):
         port_floor = 50 if profile == "public_high_noise" else 25
         if not (hosts >= host_floor or ports >= port_floor):
             return None
-        # Under live profiles, normal browsing hitting 20+ CDN IPs on 80/443 should not
+        # Under live profiles, normal browsing hitting 20+ CDN IPs on 80/443 or DNS (53) should not
         # fire host_sweep_fanout unless connections are failing or scanning many ports.
         if profile != "standard" and ports < port_floor:
             dst_port = _get(event, "dst_port")
             fail_ratio = float(f.get("connection_failure_ratio") or 0.0)
-            if dst_port in (80, 443) and fail_ratio < 0.4:
+            if dst_port in (53, 80, 443) and fail_ratio < 0.4:
                 return None
         triggered_rule = "port_scan_fanout" if ports >= port_floor else "host_sweep_fanout"
         why = (
@@ -414,9 +414,19 @@ class C2BeaconDetector(Detector):
         bytes_cv = f.get("pair_bytes_cv")
         profile = _active_profile(f)
         if profile in ("balanced_live", "public_high_noise"):
-            if is_pure_ack(event) or _is_multicast_or_discovery(event):
+            if _is_server_response_packet(event) or _is_multicast_or_discovery(event):
                 return None
+            proto_u = str(_get(event, "protocol") or "").upper()
+            if proto_u in ("ICMP", "ICMPV6", "ARP"):
+                return None
+            src_ip_s = str(_get(event, "src_ip") or "").lower()
+            dst_ip_s = str(_get(event, "dst_ip") or "").lower()
+            if src_ip_s.startswith("fe80:") or dst_ip_s.startswith("fe80:"):
+                return None
+            src_port = _get(event, "src_port")
             dst_port = _get(event, "dst_port")
+            if isinstance(src_port, int) and isinstance(dst_port, int) and src_port <= 1024 and dst_port >= 1024:
+                return None
             bytes_out = _get(event, "bytes_out")
             bytes_in = _get(event, "bytes_in")
             if dst_port in (53, 123):

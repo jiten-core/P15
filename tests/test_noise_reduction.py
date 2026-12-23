@@ -231,3 +231,62 @@ def test_live_wifi_pcapng_zero_false_alerts_under_balanced_live():
     pipe = StreamPipeline(config=PipelineConfig(source_id="live_spool", sensitivity_profile="balanced_live"))
     alerts = list(run_adapter(PCAPAdapter(wifi_path, source_id="live_spool"), pipe))
     assert alerts == []
+
+
+def test_balanced_live_ignores_server_reply_https_beacon_and_ipv6_ndp():
+    from diodeguard.detectors import C2BeaconDetector
+
+    det = C2BeaconDetector()
+    feats = {
+        "detection_profile": "balanced_live",
+        "pair_flow_count": 12,
+        "pair_interarrival_mean_s": 5.0,
+        "pair_interarrival_cv": 0.017,
+        "pair_bytes_cv": 0.05,
+    }
+    # Server HTTPS reply (443 -> ephemeral 36325) must NOT trigger C2 beaconing.
+    server_reply = {
+        "src_ip": "3.223.242.189",
+        "dst_ip": "10.15.206.147",
+        "src_port": 443,
+        "dst_port": 36325,
+        "protocol": "TCP",
+        "tcp_flags": "PSH,ACK",
+        "bytes_out": 240,
+        "bytes_in": None,
+    }
+    assert det.evaluate(server_reply, feats) is None
+
+    # IPv6 link-local / ICMPv6 Neighbor Discovery must NOT trigger C2 beaconing.
+    ndp = {
+        "src_ip": "fe80::8403:1cff:fea5:12e",
+        "dst_ip": "2402:8100:3290:abc4:e57b:fe2f:9f2b:4561",
+        "src_port": None,
+        "dst_port": None,
+        "protocol": "ICMPV6",
+        "bytes_out": 120,
+        "bytes_in": None,
+    }
+    assert det.evaluate(ndp, feats) is None
+
+
+def test_balanced_live_ignores_dns_lookup_after_cdn_browsing_recon():
+    from diodeguard.detectors import ReconnaissanceDetector
+
+    det = ReconnaissanceDetector()
+    ev = {
+        "src_ip": "2409:40c1:4031:f349:577:b6e1:4ab:30ea",
+        "dst_ip": "2409:40c1:4031:f349::64",
+        "src_port": 51584,
+        "dst_port": 53,
+        "protocol": "UDP",
+        "bytes_out": 74,
+        "bytes_in": None,
+    }
+    feats = {
+        "detection_profile": "balanced_live",
+        "source_host_fanout": 20,
+        "source_port_fanout": 3,
+        "connection_failure_ratio": 0.0,
+    }
+    assert det.evaluate(ev, feats) is None
