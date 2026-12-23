@@ -321,3 +321,32 @@ def test_false_positive_removes_incident_from_overview_and_undo_restores(tmp_pat
     restored = client.get("/api/overview").json()
     assert inc_id in {i["incident_id"] for i in restored["consensus_feed"]}
     assert restored["kpis"]["active_incidents"] == active_before
+
+
+def test_read_real_sensor_status_parses_health_json(tmp_path: Path) -> None:
+    import json
+    from dashboard.logic import read_real_sensor_status
+
+    health_dir = tmp_path / "var" / "state"
+    health_dir.mkdir(parents=True)
+    health_path = health_dir / "health.json"
+
+    # Valid health.json with dropped_events=None
+    health_path.write_text(
+        json.dumps({"degraded": False, "metrics": {"pipeline": {"dropped_events": None}}}),
+        encoding="utf-8",
+    )
+    items = read_real_sensor_status(tmp_path)
+    worker = next(i for i in items if i["label"] == "worker")
+    assert worker["value"] == "0 dropped"
+    assert worker["tone"] == "ok"
+
+    # Empty mid-write file
+    health_path.write_text("", encoding="utf-8")
+    worker_empty = next(i for i in read_real_sensor_status(tmp_path) if i["label"] == "worker")
+    assert worker_empty["value"] == "starting"
+
+    # Corrupt/partial JSON mid-write
+    health_path.write_text("{partial", encoding="utf-8")
+    worker_partial = next(i for i in read_real_sensor_status(tmp_path) if i["label"] == "worker")
+    assert worker_partial["value"] == "idle"
