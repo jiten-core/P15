@@ -129,6 +129,30 @@ def compute_provenance(rows: list[dict]) -> dict[str, object]:
     }
 
 
+def _load_real_benign_pcap(
+    pcap_path: Path,
+    *,
+    source_name: str,
+    max_events: int = 1200,
+) -> list[dict]:
+    """Load real benign traffic metadata (e.g. Wi-Fi HTTPS or MAWI backbone)
+    strictly as negative training examples so models stop flagging fast
+    single-source HTTPS downloads as DDoS. Strips all host identity fields."""
+    if not pcap_path.is_file():
+        return []
+    adapter = create_adapter(pcap_path, format="auto", source_id=source_name)
+    out: list[dict] = []
+    for rec in export_feature_records(adapter, source_id=source_name):
+        rec = _strip_identity_fields(rec)
+        rec["label"] = 0
+        rec["threat_class"] = "benign"
+        rec["source_dataset"] = source_name
+        out.append(rec)
+        if max_events > 0 and len(out) >= max_events:
+            break
+    return out
+
+
 def _load_ingested_real_pcaps(ingested_dir: Path) -> list[dict]:
     """Load any real CIC/CESNET/MAWI JSONLs produced by scripts/ingest_cic_pcap.py."""
     if not ingested_dir.is_dir():
@@ -204,6 +228,21 @@ def build_bundle(
     ingested_real = _load_ingested_real_pcaps(datasets_dir / "ingested")
     ingested_classes = {str(r.get("threat_class") or "") for r in ingested_real}
 
+    # Include real benign high-rate traffic slices (chronologically split inside
+    # the 70/30 per-source temporal split below) so the linear DDoS model sees
+    # genuine single-source HTTPS downloads and backbone bursts as benign.
+    benign_extra_real: list[dict] = []
+    live_wifi_path = ROOT / "var" / "spool" / "live_wifi.pcapng"
+    if live_wifi_path.is_file():
+        benign_extra_real.extend(
+            _load_real_benign_pcap(live_wifi_path, source_name="live-wifi-benign", max_events=676)
+        )
+    mawi_path = datasets_dir / "mawi_2025_slice.pcap"
+    if mawi_path.is_file():
+        benign_extra_real.extend(
+            _load_real_benign_pcap(mawi_path, source_name="MAWI-2025-benign", max_events=1200)
+        )
+
     # Supplement only threat classes NOT yet covered by real ingested PCAPs.
     heavy_by_class: dict[str, list[dict]] = {}
     if heavy_features_path.is_file():
@@ -250,7 +289,7 @@ def build_bundle(
             va.extend(cls_sorted[cut:])
         return tr, va
 
-    all_rows = real_features + ctu_features + ingested_real + heavy_selected
+    all_rows = real_features + ctu_features + ingested_real + benign_extra_real + heavy_selected
     if holdout_source:
         train_part = [r for r in all_rows if str(r.get("source_dataset") or "") != holdout_source]
         val_part = [r for r in all_rows if str(r.get("source_dataset") or "") == holdout_source]
@@ -294,6 +333,7 @@ def build_bundle(
     report = build_evaluation_report(bundle)
     report["dataset_source"] = (
         "Stratosphere IoT-23 (6 captures) + CTU-13 S10 (Rbot DDoS + Normal)"
+        + (f" + real benign Wi-Fi/MAWI ({len(benign_extra_real)} rows)" if benign_extra_real else "")
         + (f" + ingested real PCAPs ({len(ingested_real)} rows)" if ingested_real else "")
         + (" + heavy labeled wire PCAP corpus" if heavy_selected else "")
     )
