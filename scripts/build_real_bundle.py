@@ -285,6 +285,7 @@ def build_bundle(
     bundle = train_per_class_bundle(
         combined,
         model_type="auto",
+        domain_invariant_features=True,
         train_fraction=train_frac,
         calibrate=True,
         epochs=epochs,
@@ -299,6 +300,7 @@ def build_bundle(
     report["split_mode"] = split_mode
     report["provenance"] = provenance
     report["identity_fields_stripped"] = ["src_ip", "dst_ip", "flow_id"]
+    report["feature_selection"] = "per_class_domain_invariant"
     report["class_distribution"] = dist
     report["source_distribution"] = origin
     report["production_accuracy_claim"] = False

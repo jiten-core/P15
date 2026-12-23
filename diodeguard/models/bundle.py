@@ -17,6 +17,120 @@ from .train import (
 
 BUNDLE_VERSION = "bundle-1"
 
+# Strictly behavioral, domain-invariant per-class feature subsets.
+# Excludes dataset-shortcut / leakage features such as raw dst_port,
+# missing_bytes_*, *_is_estimate, window_seconds, protocol_mix.ARP/ICMP,
+# raw TLS hash strings, and unrelated cross-class signals.
+CLASS_FEATURE_WHITELIST: dict[str, tuple[str, ...]] = {
+    "ddos": (
+        "flows_per_sec",
+        "packets_per_sec",
+        "bytes_per_sec",
+        "unique_sources",
+        "source_entropy",
+        "syn_ratio",
+        "top_destination_concentration",
+        "rate_change_vs_baseline",
+        "protocol_mix.UDP",
+        "protocol_mix.TCP",
+        "ddos_windows.1s.flows_per_sec",
+        "ddos_windows.1s.packets_per_sec",
+        "ddos_windows.1s.bytes_per_sec",
+        "ddos_windows.1s.source_entropy",
+        "ddos_windows.1s.unique_sources",
+        "ddos_windows.10s.flows_per_sec",
+        "ddos_windows.10s.packets_per_sec",
+        "ddos_windows.10s.bytes_per_sec",
+        "ddos_windows.10s.source_entropy",
+        "ddos_windows.10s.unique_sources",
+        "ddos_windows.60s.flows_per_sec",
+        "ddos_windows.60s.packets_per_sec",
+        "ddos_windows.60s.bytes_per_sec",
+        "ddos_windows.60s.source_entropy",
+        "ddos_windows.60s.unique_sources",
+    ),
+    "reconnaissance": (
+        "source_host_fanout",
+        "source_port_fanout",
+        "source_fanout_rate_per_s",
+        "source_distinct_services",
+        "connection_failure_ratio",
+        "syn_ratio",
+        "scan_by_window.10s.unique_hosts",
+        "scan_by_window.10s.unique_ports",
+        "scan_by_window.10s.distinct_services",
+        "scan_by_window.10s.connection_failure_ratio",
+        "scan_by_window.60s.unique_hosts",
+        "scan_by_window.60s.unique_ports",
+        "scan_by_window.60s.distinct_services",
+        "scan_by_window.60s.connection_failure_ratio",
+        "scan_by_window.300s.unique_hosts",
+        "scan_by_window.300s.unique_ports",
+        "scan_by_window.300s.distinct_services",
+        "scan_by_window.300s.connection_failure_ratio",
+    ),
+    "c2_beaconing": (
+        "pair_flow_count",
+        "pair_interarrival_mean_s",
+        "pair_interarrival_std_s",
+        "pair_interarrival_cv",
+        "pair_interval_regularity",
+        "pair_bytes_cv",
+        "pair_packets_cv",
+        "pair_time_of_day_consistency",
+        "destination_set_size",
+    ),
+    "dga_dns_tunnelling": (
+        "dns_query_length",
+        "dns_label_count",
+        "dns_max_label_length",
+        "dns_query_entropy",
+        "dns_ngram_rarity",
+        "dns_unique_subdomains",
+        "dns_queries_per_minute",
+        "dns_response_asymmetry",
+        "dns_record_type_mix.A",
+    ),
+    "encrypted_session_anomaly": (
+        "tls_fingerprint_first_seen",
+        "tls_fingerprint_prevalence",
+        "tls_fingerprint_rare",
+        "tls_fingerprint_seen_count",
+        "tls_ja3s_first_seen",
+        "tls_ja3s_prevalence",
+        "tls_client_server_pair_novel",
+        "destination_novel",
+        "tls_packet_size_summary.bytes_per_packet",
+        "tls_packet_size_summary.packet_size_cv",
+        "tls_packet_size_summary.packet_size_mean",
+        "tls_timing_cv",
+    ),
+    "data_exfiltration": (
+        "out_in_byte_ratio",
+        "large_flow_count",
+        "sustained_bytes_out",
+        "sustained_bytes_in",
+        "sustained_out_in_ratio",
+        "sustained_outbound_rate_bytes_per_s",
+        "baseline_deviation",
+        "exfil_by_window.60s.bytes_in",
+        "exfil_by_window.60s.bytes_out",
+        "exfil_by_window.60s.out_in_ratio",
+        "exfil_by_window.60s.outbound_rate_bytes_per_s",
+        "exfil_by_window.60s.large_flow_count",
+        "exfil_by_window.300s.bytes_in",
+        "exfil_by_window.300s.bytes_out",
+        "exfil_by_window.300s.out_in_ratio",
+        "exfil_by_window.300s.outbound_rate_bytes_per_s",
+        "exfil_by_window.300s.large_flow_count",
+        "exfil_by_window.1800s.bytes_in",
+        "exfil_by_window.1800s.bytes_out",
+        "exfil_by_window.1800s.out_in_ratio",
+        "exfil_by_window.1800s.outbound_rate_bytes_per_s",
+        "exfil_by_window.1800s.large_flow_count",
+    ),
+}
+
 
 def _infer_feature_names(records: list[dict[str, Any]]) -> list[str]:
     names: set[str] = set()
@@ -109,6 +223,7 @@ def train_per_class_bundle(
     *,
     model_type: str = "auto",
     feature_names: list[str] | None = None,
+    domain_invariant_features: bool = False,
     train_fraction: float = 0.7,
     calibrate: bool = True,
     model_version_prefix: str = "v0.1",
@@ -152,12 +267,18 @@ def train_per_class_bundle(
                 "scenario_id": record.get("scenario_id"),
                 "features": features,
             })
+        cls_features = resolved_features
+        if domain_invariant_features and threat_class in CLASS_FEATURE_WHITELIST:
+            allow = set(CLASS_FEATURE_WHITELIST[threat_class])
+            scoped = [f for f in resolved_features if f in allow]
+            if scoped:
+                cls_features = scoped
         candidates: list[dict[str, Any]] = []
         for candidate in requested:
             try:
                 artifact = train_classifier(
                     binary_records,
-                    feature_names=resolved_features,
+                    feature_names=cls_features,
                     model_type=candidate,
                     train_fraction=train_fraction,
                     epochs=epochs,
