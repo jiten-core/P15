@@ -1,20 +1,32 @@
 param(
-    [switch]$InstallSensors
+    [switch]$InstallSensors,
+    [switch]$InstallAll,
+    [switch]$BuildWeb
 )
 # DiodeGuard one-command installer (Windows PowerShell)
-# Creates .venv (if absent), installs dependencies, detects/optionally installs
-# Wireshark (dumpcap), initializes var/ folders + runtime config, and runs preflight.
+# Creates .venv, installs Python dependencies, optionally installs Node.js & Wireshark
+# via winget (-InstallAll), builds web/dist if needed, initializes var/ folders, and runs preflight.
 $ErrorActionPreference = "Stop"
+
+if ($InstallAll) { $InstallSensors = $true }
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
 
-Write-Host "== DiodeGuard Installer ==" -ForegroundColor Cyan
+Write-Host "== DiodeGuard One-Click Installer ==" -ForegroundColor Cyan
 
 $Python = Get-Command python -ErrorAction SilentlyContinue
 if (-not $Python) {
-    Write-Error "Python 3.10+ not found on PATH. Install Python and re-run."
-    exit 1
+    $HasWinget = Get-Command winget -ErrorAction SilentlyContinue
+    if ($HasWinget -and $InstallAll) {
+        Write-Host "Installing Python 3.12 via winget..." -ForegroundColor Cyan
+        winget install --id Python.Python.3.12 -e --accept-source-agreements --accept-package-agreements
+        $Python = Get-Command python -ErrorAction SilentlyContinue
+    }
+    if (-not $Python) {
+        Write-Error "Python 3.10+ not found on PATH. Install Python (or re-run with -InstallAll if winget is available)."
+        exit 1
+    }
 }
 Write-Host "Python: $(python --version)"
 
@@ -26,8 +38,35 @@ $VenvPy = "$Root\.venv\Scripts\python.exe"
 & $VenvPy -m pip install --upgrade pip -q
 & $VenvPy -m pip install -r "$Root\requirements.txt" -q
 
-foreach ($dir in @("var\spool", "var\state", "var\reports", "var\exports", "var\logs", "var\corpus")) {
+foreach ($dir in @("var\spool", "var\state", "var\reports", "var\exports", "var\logs", "var\corpus", "var\uploads")) {
     New-Item -ItemType Directory -Force -Path (Join-Path $Root $dir) | Out-Null
+}
+
+# Frontend (web/dist is pre-built in release zips; rebuild only if missing or -BuildWeb)
+$NeedWebBuild = $BuildWeb -or (-not (Test-Path "$Root\web\dist\index.html"))
+$Npm = Get-Command npm -ErrorAction SilentlyContinue
+if (-not $Npm) {
+    Write-Host "  [--] Node.js/npm not found (optional unless rebuilding web/ UI)" -ForegroundColor Yellow
+    $HasWinget = Get-Command winget -ErrorAction SilentlyContinue
+    if ($HasWinget -and ($InstallAll -or $NeedWebBuild)) {
+        Write-Host "  Installing OpenJS.NodeJS.LTS via winget..." -ForegroundColor Cyan
+        winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements
+        $Npm = Get-Command npm -ErrorAction SilentlyContinue
+    }
+} else {
+    Write-Host "  [OK] Node.js: $(node --version) / npm $(npm --version)" -ForegroundColor Green
+}
+if ($NeedWebBuild -and $Npm -and (Test-Path "$Root\web\package.json")) {
+    Write-Host "Installing frontend dependencies & building web/dist..." -ForegroundColor Cyan
+    Push-Location "$Root\web"
+    try {
+        npm install --no-audit --no-fund
+        npm run build
+    } finally {
+        Pop-Location
+    }
+} elseif (Test-Path "$Root\web\dist\index.html") {
+    Write-Host "  [OK] Pre-built React SOC bundle present (web\dist\)" -ForegroundColor Green
 }
 
 if (-not (Test-Path "$Root\var\runtime_config.json")) {
@@ -74,5 +113,6 @@ Write-Host "`nRunning read-only preflight..." -ForegroundColor Cyan
 & $VenvPy "$Root\scripts\preflight.py" --config "$Root\var\runtime_config.json"
 
 Write-Host "`nInstall complete. Start everything with:" -ForegroundColor Green
-Write-Host "  .\start_all.bat                          # Auto-detect network + start SOC dashboard"
-Write-Host "  .\dist\DiodeGuard.exe                    # Standalone launcher (auto-interface + browser)"
+Write-Host "  .\start_soc.ps1                          # Primary React + FastAPI Passive SOC (http://127.0.0.1:8000)"
+Write-Host "  .\start_all.bat                          # Auto-detect network + start all local services"
+Write-Host "  .\install.ps1 -InstallAll                # Also auto-install Python/Node.js/Wireshark via winget"

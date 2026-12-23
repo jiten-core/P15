@@ -246,149 +246,164 @@ class LiveCaptureStream:
             "-e", "dns.qry.type",
             "-e", "tls.handshake.extensions_server_name",
         ]
-        try:
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-            )
+        max_restarts = 5
+        restarts = 0
+        last_pruned_sec = 0
+        while not self._stop.is_set():
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                )
+                with self.lock:
+                    self._proc = proc
+                    self.error = None
+            except Exception as exc:
+                with self.lock:
+                    self.error = str(exc)
+                    self.running = False
+                return
+
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                if self._stop.is_set():
+                    break
+                line = line.rstrip("\r\n")
+                if not line:
+                    continue
+                parts = line.split("\t")
+                if len(parts) < 11:
+                    continue
+                try:
+                    ep = float(parts[0])
+                except ValueError:
+                    ep = time.time()
+                src_ip = (parts[1] or parts[3] or "").split(",")[0].strip()
+                dst_ip = (parts[2] or parts[4] or "").split(",")[0].strip()
+                if not src_ip or not dst_ip:
+                    continue
+                sport_s = (parts[5] or parts[7] or "").split(",")[0].strip()
+                dport_s = (parts[6] or parts[8] or "").split(",")[0].strip()
+                try:
+                    frame_len = float((parts[9] or "0").split(",")[0])
+                except ValueError:
+                    frame_len = 0.0
+                proto = (parts[10] or "IP").strip().upper()
+                def _flag_on(idx: int) -> bool:
+                    return len(parts) > idx and parts[idx].strip() in ("1", "True", "true")
+
+                syn_flag = _flag_on(11)
+                ack_flag = _flag_on(12)
+                fin_flag = _flag_on(13)
+                rst_flag = _flag_on(14)
+                psh_flag = _flag_on(15)
+                flag_list = [
+                    name for name, on in (
+                        ("SYN", syn_flag), ("ACK", ack_flag), ("FIN", fin_flag),
+                        ("RST", rst_flag), ("PSH", psh_flag),
+                    ) if on
+                ]
+                tcp_flags_str = ",".join(flag_list) if flag_list else None
+                dns_q = parts[16].split(",")[0].strip() if len(parts) > 16 and parts[16].strip() else None
+                dns_t_raw = parts[17].split(",")[0].strip() if len(parts) > 17 and parts[17].strip() else None
+                dns_t = DNS_TYPE_NAMES.get(dns_t_raw, dns_t_raw) if dns_t_raw else None
+                tls_sni = parts[18].split(",")[0].strip() if len(parts) > 18 and parts[18].strip() else None
+
+                ev_type = "dns" if dns_q else ("quic" if "QUIC" in proto else "flow")
+                norm_proto = "TCP" if parts[5] or parts[6] else ("UDP" if parts[7] or parts[8] else proto[:6])
+                alerts_to_persist: list[dict[str, Any]] = []
+                with self.lock:
+                    self.flow_seq += 1
+                    ev: dict[str, Any] = {
+                        "timestamp": _iso_from_epoch(ep),
+                        "flow_id": f"live-{self.flow_seq:06d}",
+                        "src_ip": src_ip,
+                        "dst_ip": dst_ip,
+                        "src_port": int(sport_s) if sport_s.isdigit() else None,
+                        "dst_port": int(dport_s) if dport_s.isdigit() else None,
+                        "protocol": norm_proto,
+                        "packets": 1,
+                        "bytes_out": frame_len,
+                        # One-way observed packet metadata: inbound counter unknown (None) so
+                        # out/in ratio detectors don't emit false exfiltration alerts on normal HTTPS.
+                        "bytes_in": None,
+                        "syn": syn_flag and not ack_flag,
+                        "tcp_flags": tcp_flags_str,
+                        "event_type": ev_type,
+                        "query_name": dns_q,
+                        "record_type": dns_t,
+                        "tls_sni": tls_sni,
+                        "tls_version": "QUIC" if "QUIC" in proto else ("TLS" if ("TLS" in proto or tls_sni) else None),
+                        "direction": "observed",
+                    }
+                    emitted = self.pipeline.process_safe(ev)
+                    ev["alerts"] = len(emitted)
+                    ev["epoch"] = ep
+                    self.history.append(ev)
+                    for a in emitted:
+                        # Keep 5-tuple / DNS / TLS metadata on the alert itself so
+                        # evidence drill-down stays correct after the bounded packet
+                        # history deque rolls over. Metadata only, no payload.
+                        for meta_key in (
+                            "src_port", "dst_port", "protocol", "query_name",
+                            "record_type", "tls_sni", "tls_version",
+                        ):
+                            if a.get(meta_key) is None and ev.get(meta_key) is not None:
+                                a[meta_key] = ev[meta_key]
+                        self.alerts.append(a)
+                        alerts_to_persist.append(a)
+
+                    now_f = time.time()
+                    sec = int(now_f)
+                    bkt = self.rate_buckets.get(sec)
+                    if bkt is None:
+                        self.rate_buckets[sec] = {"packets": 1.0, "bytes": frame_len}
+                    else:
+                        bkt["packets"] += 1.0
+                        bkt["bytes"] += frame_len
+                    self.total_packets += 1
+                    self.total_bytes += frame_len
+                    self.last_packet_at = now_f
+
+                    # Prune old seconds once per second (never per-packet).
+                    if sec != last_pruned_sec:
+                        last_pruned_sec = sec
+                        cutoff = sec - (self.window_seconds + 5)
+                        for k in [k for k in self.rate_buckets if k < cutoff]:
+                            del self.rate_buckets[k]
+
+                # Write SHA-256 chained alert JSONL OUTSIDE self.lock so disk I/O
+                # never stalls the packet capture loop or API reads.
+                if alerts_to_persist:
+                    try:
+                        if self._alert_sink is None:
+                            self._alert_sink = JSONLAlertSink(self.alert_log_path, append=True, hash_chain=True)
+                        for a in alerts_to_persist:
+                            self._alert_sink.write(a)
+                    except Exception:
+                        pass
+
+            rc = proc.poll()
+            if self._stop.is_set():
+                break
+            if restarts < max_restarts:
+                restarts += 1
+                with self.lock:
+                    self.error = f"tshark restarted ({restarts}/{max_restarts}) after exit code {rc}"
+                time.sleep(2.0)
+                continue
             with self.lock:
-                self._proc = proc
-        except Exception as exc:
-            with self.lock:
-                self.error = str(exc)
+                self.error = f"tshark exited unexpectedly (code {rc})"
                 self.running = False
             return
 
-        assert proc.stdout is not None
-        last_pruned_sec = 0
-        for line in proc.stdout:
-            if self._stop.is_set():
-                break
-            line = line.rstrip("\r\n")
-            if not line:
-                continue
-            parts = line.split("\t")
-            if len(parts) < 11:
-                continue
-            try:
-                ep = float(parts[0])
-            except ValueError:
-                ep = time.time()
-            src_ip = (parts[1] or parts[3] or "").split(",")[0].strip()
-            dst_ip = (parts[2] or parts[4] or "").split(",")[0].strip()
-            if not src_ip or not dst_ip:
-                continue
-            sport_s = (parts[5] or parts[7] or "").split(",")[0].strip()
-            dport_s = (parts[6] or parts[8] or "").split(",")[0].strip()
-            try:
-                frame_len = float((parts[9] or "0").split(",")[0])
-            except ValueError:
-                frame_len = 0.0
-            proto = (parts[10] or "IP").strip().upper()
-            def _flag_on(idx: int) -> bool:
-                return len(parts) > idx and parts[idx].strip() in ("1", "True", "true")
-
-            syn_flag = _flag_on(11)
-            ack_flag = _flag_on(12)
-            fin_flag = _flag_on(13)
-            rst_flag = _flag_on(14)
-            psh_flag = _flag_on(15)
-            flag_list = [
-                name for name, on in (
-                    ("SYN", syn_flag), ("ACK", ack_flag), ("FIN", fin_flag),
-                    ("RST", rst_flag), ("PSH", psh_flag),
-                ) if on
-            ]
-            tcp_flags_str = ",".join(flag_list) if flag_list else None
-            dns_q = parts[16].split(",")[0].strip() if len(parts) > 16 and parts[16].strip() else None
-            dns_t_raw = parts[17].split(",")[0].strip() if len(parts) > 17 and parts[17].strip() else None
-            dns_t = DNS_TYPE_NAMES.get(dns_t_raw, dns_t_raw) if dns_t_raw else None
-            tls_sni = parts[18].split(",")[0].strip() if len(parts) > 18 and parts[18].strip() else None
-
-            ev_type = "dns" if dns_q else ("quic" if "QUIC" in proto else "flow")
-            norm_proto = "TCP" if parts[5] or parts[6] else ("UDP" if parts[7] or parts[8] else proto[:6])
-            alerts_to_persist: list[dict[str, Any]] = []
-            with self.lock:
-                self.flow_seq += 1
-                ev: dict[str, Any] = {
-                    "timestamp": _iso_from_epoch(ep),
-                    "flow_id": f"live-{self.flow_seq:06d}",
-                    "src_ip": src_ip,
-                    "dst_ip": dst_ip,
-                    "src_port": int(sport_s) if sport_s.isdigit() else None,
-                    "dst_port": int(dport_s) if dport_s.isdigit() else None,
-                    "protocol": norm_proto,
-                    "packets": 1,
-                    "bytes_out": frame_len,
-                    # One-way observed packet metadata: inbound counter unknown (None) so
-                    # out/in ratio detectors don't emit false exfiltration alerts on normal HTTPS.
-                    "bytes_in": None,
-                    "syn": syn_flag and not ack_flag,
-                    "tcp_flags": tcp_flags_str,
-                    "event_type": ev_type,
-                    "query_name": dns_q,
-                    "record_type": dns_t,
-                    "tls_sni": tls_sni,
-                    "tls_version": "QUIC" if "QUIC" in proto else ("TLS" if ("TLS" in proto or tls_sni) else None),
-                    "direction": "observed",
-                }
-                emitted = self.pipeline.process_safe(ev)
-                ev["alerts"] = len(emitted)
-                ev["epoch"] = ep
-                self.history.append(ev)
-                for a in emitted:
-                    # Keep 5-tuple / DNS / TLS metadata on the alert itself so
-                    # evidence drill-down stays correct after the bounded packet
-                    # history deque rolls over. Metadata only, no payload.
-                    for meta_key in (
-                        "src_port", "dst_port", "protocol", "query_name",
-                        "record_type", "tls_sni", "tls_version",
-                    ):
-                        if a.get(meta_key) is None and ev.get(meta_key) is not None:
-                            a[meta_key] = ev[meta_key]
-                    self.alerts.append(a)
-                    alerts_to_persist.append(a)
-
-                now_f = time.time()
-                sec = int(now_f)
-                bkt = self.rate_buckets.get(sec)
-                if bkt is None:
-                    self.rate_buckets[sec] = {"packets": 1.0, "bytes": frame_len}
-                else:
-                    bkt["packets"] += 1.0
-                    bkt["bytes"] += frame_len
-                self.total_packets += 1
-                self.total_bytes += frame_len
-                self.last_packet_at = now_f
-
-                # Prune old seconds once per second (never per-packet).
-                if sec != last_pruned_sec:
-                    last_pruned_sec = sec
-                    cutoff = sec - (self.window_seconds + 5)
-                    for k in [k for k in self.rate_buckets if k < cutoff]:
-                        del self.rate_buckets[k]
-
-            # Write SHA-256 chained alert JSONL OUTSIDE self.lock so disk I/O
-            # never stalls the packet capture loop or API reads.
-            if alerts_to_persist:
-                try:
-                    if self._alert_sink is None:
-                        self._alert_sink = JSONLAlertSink(self.alert_log_path, append=True, hash_chain=True)
-                    for a in alerts_to_persist:
-                        self._alert_sink.write(a)
-                except Exception:
-                    pass
-
-        rc = proc.poll()
         with self.lock:
             self.running = False
-            if not self._stop.is_set() and rc not in (None, 0):
-                self.error = f"tshark exited unexpectedly (code {rc})"
 
     def rolling_rate_series(self) -> list[dict[str, Any]]:
         """Return a continuous 1s-resolution array across the last window_seconds

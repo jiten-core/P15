@@ -22,7 +22,6 @@ import { BenchmarkTab } from './components/BenchmarkTab'
 import { CommandPalette } from './components/CommandPalette'
 import { MLTab } from './components/MLTab'
 import { MonitorTab } from './components/MonitorTab'
-import { SimpleView } from './components/SimpleView'
 import { TrafficTab } from './components/TrafficTab'
 import type { OverviewResponse, TabId } from './types'
 
@@ -48,18 +47,12 @@ function readUrlState() {
   const source = sp.get('source') || ''
   const profile = sp.get('profile') || ''
   const windowParam = sp.get('window') || 'all'
-  const rawView = sp.get('view')
-  const viewParam: 'simple' | 'expert' | null = rawView === 'simple' || rawView === 'expert' ? rawView : null
-  return { tab, filter, source, profile, windowParam, viewParam }
+  return { tab, filter, source, profile, windowParam }
 }
 
 export function App() {
   const initUrl = readUrlState()
   const [dark, setDark] = useState<boolean>(() => localStorage.getItem('dg-theme') !== 'light')
-  const [viewMode, setViewMode] = useState<'simple' | 'expert'>(() => {
-    if (initUrl.viewParam) return initUrl.viewParam
-    return localStorage.getItem('dg-view-mode') === 'simple' ? 'simple' : 'expert'
-  })
   const [tab, setTab] = useState<TabId>(initUrl.tab)
   const [overview, setOverview] = useState<OverviewResponse | null>(null)
   const [timeWindow, setTimeWindow] = useState(initUrl.windowParam)
@@ -93,11 +86,10 @@ export function App() {
     localStorage.setItem('dg-theme', dark ? 'dark' : 'light')
   }, [dark])
 
-  // Sync active view, tab, source, profile, traffic filter & time window to URL query params.
+  // Sync active tab, source, profile, traffic filter & time window to URL query params.
   useEffect(() => {
-    localStorage.setItem('dg-view-mode', viewMode)
     const sp = new URLSearchParams(window.location.search)
-    sp.set('view', viewMode)
+    sp.delete('view')
     sp.set('tab', tab)
     if (overview?.source?.id && overview.source.id !== 'none') sp.set('source', overview.source.id)
     if (overview?.detection_profile) sp.set('profile', overview.detection_profile)
@@ -109,7 +101,7 @@ export function App() {
     if (next !== `${window.location.pathname}${window.location.search}`) {
       window.history.replaceState(null, '', next)
     }
-  }, [viewMode, tab, overview?.source?.id, overview?.detection_profile, trafficFilterJump, timeWindow])
+  }, [tab, overview?.source?.id, overview?.detection_profile, trafficFilterJump, timeWindow])
 
   // Handle browser back/forward
   useEffect(() => {
@@ -375,35 +367,8 @@ export function App() {
           )}
         </div>
 
-        {/* Right Header Controls: View Toggle · Single Sensor Pill · Single Time Window · Passive Pill · Cmd+K · Theme */}
+        {/* Right Header Controls: Single Sensor Pill · Single Time Window · Passive Pill · Cmd+K · Theme */}
         <div className="flex items-center gap-2 shrink-0">
-          <div
-            className="inline-flex items-center rounded-md p-0.5"
-            style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
-            role="group"
-            aria-label="Dashboard view mode"
-          >
-            <button
-              onClick={() => setViewMode('simple')}
-              className="px-2 py-0.5 text-[10.5px] font-medium rounded cursor-pointer transition-colors"
-              style={{
-                background: viewMode === 'simple' ? 'var(--accent)' : 'transparent',
-                color: viewMode === 'simple' ? 'var(--accent-fg)' : 'var(--text-3)',
-              }}
-            >
-              Simple View
-            </button>
-            <button
-              onClick={() => setViewMode('expert')}
-              className="px-2 py-0.5 text-[10.5px] font-medium rounded cursor-pointer transition-colors"
-              style={{
-                background: viewMode === 'expert' ? 'var(--accent)' : 'transparent',
-                color: viewMode === 'expert' ? 'var(--accent-fg)' : 'var(--text-3)',
-              }}
-            >
-              Expert View
-            </button>
-          </div>
           <div className="relative">
             <button
               onClick={() => setSensorMenuOpen((o) => !o)}
@@ -692,27 +657,25 @@ export function App() {
 
         {/* Main Workspace */}
         <main className="flex-1 min-w-0 flex flex-col">
-          {viewMode === 'expert' && (
-            <nav className="px-5 flex items-center gap-5 overflow-x-auto" style={{ borderBottom: '1px solid var(--border)' }}>
-              {TABS.map((t) => {
-                const active = tab === t.id
-                return (
-                  <button
-                    key={t.id}
-                    onClick={() => setTab(t.id)}
-                    className="py-2.5 text-[12.5px] whitespace-nowrap cursor-pointer transition-colors"
-                    style={{
-                      color: active ? 'var(--text)' : 'var(--text-3)',
-                      fontWeight: active ? 500 : 400,
-                      borderBottom: active ? '2px solid var(--accent)' : '2px solid transparent',
-                    }}
-                  >
-                    {t.label}
-                  </button>
-                )
-              })}
-            </nav>
-          )}
+          <nav className="px-5 flex items-center gap-5 overflow-x-auto" style={{ borderBottom: '1px solid var(--border)' }}>
+            {TABS.map((t) => {
+              const active = tab === t.id
+              return (
+                <button
+                  key={t.id}
+                  onClick={() => setTab(t.id)}
+                  className="py-2.5 text-[12.5px] whitespace-nowrap cursor-pointer transition-colors"
+                  style={{
+                    color: active ? 'var(--text)' : 'var(--text-3)',
+                    fontWeight: active ? 500 : 400,
+                    borderBottom: active ? '2px solid var(--accent)' : '2px solid transparent',
+                  }}
+                >
+                  {t.label}
+                </button>
+              )
+            })}
+          </nav>
 
           <div className="flex-1 px-5 py-4 max-w-[1440px] w-full mx-auto">
             {!overview ? (
@@ -723,13 +686,6 @@ export function App() {
                   <div className="dg-skeleton h-[280px]" />
                 </div>
               </div>
-            ) : viewMode === 'simple' && overview.source.id !== 'none' ? (
-              <SimpleView
-                data={overview}
-                onTriage={handleTriage}
-                onSwitchExpert={() => setViewMode('expert')}
-                onCopy={(msg) => flash(msg)}
-              />
             ) : overview.source.id === 'none' && tab === 'monitor' ? (
               <div className="dg-card p-10 text-center space-y-4 my-6">
                 <div className="text-[16px] font-semibold">No capture source loaded yet</div>

@@ -270,8 +270,37 @@ export function MonitorTab({
     }
   }
 
+  const activeCount = k.active_incidents ?? feed.filter((i) => i.triage_state === 'open').length
+  const hasCritical = feed.some(
+    (a) => (a.highest_severity || a.severity || '').toLowerCase() === 'critical'
+  )
+  const bannerColor = activeCount === 0 ? '#10b981' : hasCritical ? 'var(--crit)' : 'var(--high)'
+  const bannerTitle =
+    activeCount === 0
+      ? 'Your Network Looks Safe Right Now'
+      : hasCritical
+      ? `Urgent Check Needed — ${activeCount} ${activeCount === 1 ? 'Thing' : 'Things'} to Check`
+      : `Your Network Looks Mostly Safe — ${activeCount} ${activeCount === 1 ? 'Thing' : 'Things'} to Check`
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
+      {/* Compact Hybrid Plain-English Status Strip */}
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg"
+        style={{
+          background: activeCount === 0 ? 'rgba(16,185,129,0.08)' : hasCritical ? 'rgba(239,68,68,0.09)' : 'rgba(245,158,11,0.08)',
+          border: `1px solid ${activeCount === 0 ? 'rgba(16,185,129,0.35)' : hasCritical ? 'rgba(239,68,68,0.4)' : 'rgba(245,158,11,0.35)'}`,
+        }}
+      >
+        <div className="flex items-center gap-2 text-[12.5px] font-medium">
+          <span className="w-2 h-2 rounded-full shrink-0" style={{ background: bannerColor }} />
+          <span>{bannerTitle}</span>
+        </div>
+        <span className="text-[11px]" style={{ color: 'var(--text-3)' }}>
+          Headers only · never reads messages, passwords, or private website contents
+        </span>
+      </div>
+
       {/* Borderless 4-KPI Stat Strip with thin vertical hairlines */}
       <div className="grid grid-cols-2 lg:grid-cols-4 py-1 min-w-0" style={{ borderBottom: '1px solid var(--border)' }}>
         <StatCell
@@ -623,6 +652,25 @@ export function MonitorTab({
             </div>
           )}
         </section>
+      </div>
+
+      {/* Slim Unified Transparency Strip (CAN See vs NEVER Sees) */}
+      <div
+        className="grid grid-cols-1 md:grid-cols-2 gap-3 px-3.5 py-2.5 rounded-lg text-[11.5px]"
+        style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+      >
+        <div>
+          <span className="font-medium" style={{ color: '#10b981' }}>CAN see:</span>{' '}
+          <span style={{ color: 'var(--text-2)' }}>
+            Time · IP address · Speed &amp; size · DNS domain names · TLS/QUIC handshake fingerprints
+          </span>
+        </div>
+        <div>
+          <span className="font-medium" style={{ color: 'var(--text-2)' }}>NEVER sees:</span>{' '}
+          <span style={{ color: 'var(--text-3)' }}>
+            Passwords · Messages · Videos · Files · Decrypted HTTPS · Zero packets sent back
+          </span>
+        </div>
       </div>
 
       {/* Sleek Slide-Over Drawer: Opens ONLY when an incident row is clicked (or j/k pressed) */}
