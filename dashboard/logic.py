@@ -1076,16 +1076,23 @@ def read_real_sensor_status(root: str | Path) -> list[dict[str, str]]:
 
     if health_path.is_file():
         try:
-            payload = json.loads(health_path.read_text(encoding="utf-8"))
-            dropped = int(((payload.get("metrics") or {}).get("pipeline") or {}).get("dropped_events", 0))
-            degraded = bool(payload.get("degraded", False))
-            items.append({
-                "label": "worker",
-                "value": f"{dropped} dropped",
-                "tone": "warn" if degraded else "ok",
-            })
-        except Exception:
-            items.append({"label": "worker", "value": "unreadable", "tone": "warn"})
+            raw_text = health_path.read_text(encoding="utf-8").strip()
+            if not raw_text:
+                items.append({"label": "worker", "value": "starting", "tone": ""})
+            else:
+                payload = json.loads(raw_text)
+                raw_dropped = ((payload.get("metrics") or {}).get("pipeline") or {}).get("dropped_events")
+                if raw_dropped is None:
+                    raw_dropped = (payload.get("metrics") or {}).get("dropped_events")
+                dropped = int(raw_dropped or 0)
+                degraded = bool(payload.get("degraded", False))
+                items.append({
+                    "label": "worker",
+                    "value": f"{dropped} dropped",
+                    "tone": "warn" if degraded else "ok",
+                })
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            items.append({"label": "worker", "value": "idle", "tone": ""})
     else:
         items.append({"label": "worker", "value": "not configured", "tone": ""})
 

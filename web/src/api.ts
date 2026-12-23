@@ -148,8 +148,9 @@ export function shortTime(ts?: string): string {
 export function fmtDuration(sec?: number): string {
   if (!sec || sec <= 0) return 'instant'
   if (sec < 60) return `${sec.toFixed(sec < 10 ? 1 : 0)}s`
-  const m = Math.floor(sec / 60)
-  const s = Math.round(sec % 60)
+  const total = Math.round(sec)
+  const m = Math.floor(total / 60)
+  const s = total % 60
   return s > 0 ? `${m}m ${s}s` : `${m}m`
 }
 

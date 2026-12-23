@@ -84,6 +84,10 @@ export function MonitorTab({
     setTriageBusy(true)
     try {
       await onTriage(target.incident_id || target.id, label)
+      if (label === 'false_positive' || label === 'acknowledged') {
+        setDrawerId(null)
+        setJsonOpen(false)
+      }
     } finally {
       setTriageBusy(false)
     }
@@ -99,6 +103,8 @@ export function MonitorTab({
       } else if (target.src_ip) {
         await onMutePattern('cidr', target.src_ip, target.threat_class)
       }
+      setDrawerId(null)
+      setJsonOpen(false)
     } finally {
       setTriageBusy(false)
     }

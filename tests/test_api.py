@@ -296,3 +296,28 @@ def test_ml_score_refuses_when_no_source_loaded(tmp_path: Path) -> None:
     r = client.post("/api/ml/score")
     assert r.status_code == 400
     assert "No capture source loaded" in r.json()["detail"]
+
+
+def test_false_positive_removes_incident_from_overview_and_undo_restores(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    assert client.post("/api/source/select", json={"source_id": "wire_demo"}).status_code == 200
+    before = client.get("/api/overview").json()
+    feed_before = before["consensus_feed"]
+    assert len(feed_before) >= 1
+    target = feed_before[0]
+    inc_id = target["incident_id"]
+    active_before = before["kpis"]["active_incidents"]
+
+    res = client.post("/api/triage", json={"alert_id": inc_id, "label": "false_positive"})
+    assert res.status_code == 200
+
+    after = client.get("/api/overview").json()
+    assert inc_id not in {i["incident_id"] for i in after["consensus_feed"]}
+    assert after["kpis"]["active_incidents"] == active_before - 1
+
+    # Undo (reopen) puts it right back.
+    undo = client.post("/api/triage", json={"alert_id": inc_id, "label": "open", "note": "undone"})
+    assert undo.status_code == 200
+    restored = client.get("/api/overview").json()
+    assert inc_id in {i["incident_id"] for i in restored["consensus_feed"]}
+    assert restored["kpis"]["active_incidents"] == active_before

@@ -304,8 +304,9 @@ class DDoSRollingDetector(Detector):
             severity = "low"
         elif broad_source_burst:
             triggered_rule = "broad_source_burst"
+            src_disp = int(round(float(unique_sources)))
             why = (
-                f"High volume burst ({event_count} events from {unique_sources} distinct sources) "
+                f"High volume burst ({event_count} events from {src_disp} distinct sources) "
                 "hit the rolling window."
             )
             next_step = "Confirm whether this is a spoofed flood; export offline rate-limit/drop rule if malicious."

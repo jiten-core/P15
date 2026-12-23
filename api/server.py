@@ -384,7 +384,7 @@ def create_app() -> FastAPI:
                 # overview is assembled (SSE latency must not stall other routes).
                 payload = await asyncio.to_thread(_tick_and_overview)
                 yield f"data: {json.dumps(payload, default=str)}\n\n"
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(1.0)
 
         return StreamingResponse(
             event_gen(),

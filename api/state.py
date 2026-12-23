@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import threading
+import time
 from typing import Any
 from urllib.parse import unquote
 
@@ -1057,11 +1058,14 @@ class DiodeGuardAPIState:
         out: list[dict[str, Any]] = []
         for idx, a in enumerate(tagged):
             key = alert_feedback_key(a)
-            fb = fb_map.get(key)
+            tclass = str(a.get("threat_class") or "")
+            src_s = str(a.get("src_ip") or "?")
+            dst_s = str(a.get("dst_ip") or "?")
+            inc_fb_key = f"incident|{tclass}|{src_s}|{dst_s}"
+            fb = fb_map.get(inc_fb_key) or fb_map.get(key)
             fid = str(a.get("flow_id") or "")
             h = history_by_flow.get(fid, {})
             ev = a.get("evidence_features") if isinstance(a.get("evidence_features"), dict) else {}
-            tclass = str(a.get("threat_class") or "")
             a_out = dict(a)
             a_out["id"] = f"{fid}:{tclass}:{idx}"
             a_out["feedback_key"] = key
@@ -1338,11 +1342,17 @@ class DiodeGuardAPIState:
             alerts = alerts_payload["alerts"]
             all_alerts = self._enriched_alerts()
             grouped_incidents = self._build_incidents(list(reversed(alerts)))
+            actionable_incidents = [i for i in grouped_incidents if i["triage_state"] == "open"]
+            open_alerts = [
+                a for a in alerts
+                if (a.get("triage_status") or "open") == "open"
+                and a.get("policy_status") != "suppressed_by_policy"
+            ]
             doc = self._read_allowlist_doc()
             suppressed_policy = sum(1 for a in all_alerts if a.get("policy_status") == "suppressed_by_policy")
-            confirmed = sum(1 for a in all_alerts if a.get("multi_sensor_confirmed"))
+            confirmed = sum(1 for a in open_alerts if a.get("multi_sensor_confirmed"))
 
-            pts = timeline_points(alerts)
+            pts = timeline_points(open_alerts)
             win_map = {"1m": 60.0, "5m": 300.0, "15m": 900.0}
             win_s = win_map.get(str(time_window or "all").lower())
             if win_s is not None and not is_live and (rate or pts):
@@ -1373,7 +1383,7 @@ class DiodeGuardAPIState:
                 {"protocol": k, "count": v, "pct": round(v * 100.0 / pm_total, 1)}
                 for k, v in pm_counts.most_common(6)
             ]
-            class_counts: Counter[str] = Counter(str(a.get("threat_class") or "") for a in alerts)
+            class_counts: Counter[str] = Counter(str(a.get("threat_class") or "") for a in open_alerts)
             alerts_by_class = [
                 {"threat_class": tc, "label": _short_class(tc), "count": int(class_counts.get(tc, 0))}
                 for tc in THREAT_CLASSES
@@ -1384,7 +1394,13 @@ class DiodeGuardAPIState:
                 else self.controller.pipeline.config.detection_profile
             )
             preset_active = any(r.get("preset") == "public_wifi" for r in (doc.get("rules") or []))
-            raw_sensors = read_real_sensor_status(ROOT)
+            now_mono = time.monotonic()
+            cached = getattr(self, "_sensors_cache", None)
+            if cached is not None and (now_mono - cached[0]) < 3.0:
+                raw_sensors = cached[1]
+            else:
+                raw_sensors = read_real_sensor_status(ROOT)
+                self._sensors_cache = (now_mono, raw_sensors)
             sensors = [
                 {
                     "name": str(s.get("name") or s.get("label") or "sensor"),
@@ -1422,8 +1438,8 @@ class DiodeGuardAPIState:
                     "packets_seen": int(self.live.total_packets if is_live else snap.get("processed", 0)),
                     "parse_errors": int(snap.get("parse_errors", 0)) + (0 if is_live else int(self.controller.fixture_errors)),
                     "dropped_events": int(snap.get("dropped_events", 0)),
-                    "active_alerts": len(alerts),
-                    "active_incidents": len([i for i in grouped_incidents if i["triage_state"] == "open"]),
+                    "active_alerts": len(open_alerts),
+                    "active_incidents": len(actionable_incidents),
                     "total_alerts": len(all_alerts),
                     "multi_sensor_confirmed": confirmed,
                     "dedup_suppressed": int(snap.get("alerts_suppressed", 0)),
@@ -1448,8 +1464,8 @@ class DiodeGuardAPIState:
                 "detection_profile": active_profile,
                 "sensitivity_profile": active_profile,
                 "public_wifi_preset_enabled": preset_active,
-                "selected_incident": grouped_incidents[0] if grouped_incidents else None,
-                "consensus_feed": grouped_incidents[:12],
+                "selected_incident": actionable_incidents[0] if actionable_incidents else None,
+                "consensus_feed": actionable_incidents[:12],
                 "metadata_only": True,
                 "payload_decrypted": False,
                 "no_inline_enforcement": True,
@@ -1849,16 +1865,30 @@ class DiodeGuardAPIState:
                 (a for a in alerts if a["id"] == alert_id or a["feedback_key"] == alert_id),
                 None,
             )
-            if target is None:
-                # Allow triaging by incident_id as well.
-                incidents = self._build_incidents(alerts)
-                target = next((i for i in incidents if i.get("incident_id") == alert_id), None)
-            if target is None:
+            if target is not None:
+                entry = append_feedback(self.feedback_path, alert=target, label=norm_label, note=note)
+                # Also record the group key if it matches a single-alert incident so Undo works cleanly.
+                return {
+                    "ok": True,
+                    "stored_locally": str(self.feedback_path),
+                    "entry": entry,
+                    "network_action_taken": False,
+                }
+            # Allow triaging by incident_id: persist on the exact (threat_class, src_ip, dst_ip)
+            # group key so live updates don't resurrect it and sibling incidents aren't affected.
+            incidents = self._build_incidents(alerts)
+            inc = next((i for i in incidents if i.get("incident_id") == alert_id), None)
+            if inc is None:
                 raise ValueError(f"Alert not found: {alert_id!r}")
-            entry = append_feedback(self.feedback_path, alert=target, label=norm_label, note=note)
+            tc = str(inc.get("threat_class") or "")
+            src_s = str(inc.get("src_ip") or "?")
+            dst_s = str(inc.get("dst_ip") or "?")
+            inc_group_alert = dict(inc)
+            inc_group_alert["deduplication_key"] = f"incident|{tc}|{src_s}|{dst_s}"
+            last_entry = append_feedback(self.feedback_path, alert=inc_group_alert, label=norm_label, note=note)
             return {
                 "ok": True,
                 "stored_locally": str(self.feedback_path),
-                "entry": entry,
+                "entry": last_entry,
                 "network_action_taken": False,
             }

@@ -265,11 +265,27 @@ def main(argv: list[str] | None = None) -> None:
     print(f"Loopback health endpoint -> http://127.0.0.1:{args.health_port}/health (token: {token_path})")
     print("Press Ctrl+C to stop cleanly.")
     if args.open_browser:
-        time.sleep(2.5)
-        try:
-            webbrowser.open(f"http://127.0.0.1:{args.port}")
-        except Exception:
-            pass
+        import urllib.request
+
+        health_url = f"http://127.0.0.1:{args.port}/api/health" if args.ui == "react" else f"http://127.0.0.1:{args.port}/"
+        ready = False
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(health_url, timeout=1.5) as resp:
+                    if 200 <= resp.status < 500:
+                        ready = True
+                        break
+            except Exception:
+                pass
+            time.sleep(0.35)
+        if ready:
+            try:
+                webbrowser.open(f"http://127.0.0.1:{args.port}")
+            except Exception:
+                pass
+        else:
+            print(f"Note: server still starting — open http://127.0.0.1:{args.port} manually.")
     while True:
         time.sleep(1.0)
         for name, proc in procs:
