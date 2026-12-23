@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:
 from diodeguard.adapters import create_adapter
 from diodeguard.models.bundle import build_evaluation_report, train_per_class_bundle
 from diodeguard.models.export import export_feature_records
+from scripts.import_cic_csvs import load_cic_csv_slice
 from scripts.import_public_dataset import _import_iot23_zeek
 
 IOT23_FILES = [
@@ -176,6 +177,7 @@ def build_bundle(
     benign_heavy: int = 800,
     epochs: int = 350,
     holdout_source: str = "",
+    include_cic_csvs: bool = False,
 ) -> dict:
     by_class: dict[str, list[dict]] = {}
     for fn in IOT23_FILES:
@@ -223,6 +225,34 @@ def build_bundle(
             row["label"] = int(src.get("label") or 0)
             row["threat_class"] = str(src.get("threat_class") or "benign")
             row["source_dataset"] = "CTU-13-S10"
+
+    # Opt-in only (--include-cic-csvs): anonymized CICFlowMeter batch CSVs lack real src_ip/dst_ip
+    # and degrade streaming pair/window features (verified: 0.00% -> 22.34% Wi-Fi FPR, Macro F1 0.90 -> 0.76).
+    cic_features: list[dict] = []
+    if include_cic_csvs:
+        cic_specs = [
+            ("cic2017/Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv", "CIC-IDS2017-DDoS", "ddos"),
+            ("cse2018/Wednesday-21-02-2018_DDoS.csv", "CSE-CIC-2018-DDoS", "ddos"),
+            ("cse2018/Friday-02-03-2018_Botnet.csv", "CSE-CIC-2018-Botnet", "botnet"),
+            ("cse2018/Thursday-01-03-2018_Infiltration.csv", "CSE-CIC-2018-Infiltration", "infiltration"),
+        ]
+        for rel_path, src_name, mode in cic_specs:
+            fp = datasets_dir / rel_path
+            if not fp.is_file():
+                continue
+            cic_rows = load_cic_csv_slice(fp, source_name=src_name, attack_mode=mode, max_attack=800, max_benign=800)
+            if not cic_rows:
+                continue
+            cic_tmp = datasets_dir / f"_real_{src_name.lower().replace('-', '_')}.jsonl"
+            cic_tmp.write_text("\n".join(json.dumps(r) for r in cic_rows) + "\n", encoding="utf-8")
+            cic_adapter = create_adapter(cic_tmp, format="jsonl", source_id=src_name.lower())
+            extracted = list(export_feature_records(cic_adapter, source_id=src_name.lower()))
+            for row, src in zip(extracted, cic_rows):
+                row = _strip_identity_fields(row)
+                row["label"] = int(src.get("label") or 0)
+                row["threat_class"] = str(src.get("threat_class") or "benign")
+                row["source_dataset"] = src_name
+                cic_features.append(row)
 
     # Auto-load any real raw-PCAP features ingested via scripts/ingest_cic_pcap.py.
     ingested_real = _load_ingested_real_pcaps(datasets_dir / "ingested")
@@ -289,7 +319,7 @@ def build_bundle(
             va.extend(cls_sorted[cut:])
         return tr, va
 
-    all_rows = real_features + ctu_features + ingested_real + benign_extra_real + heavy_selected
+    all_rows = real_features + ctu_features + cic_features + ingested_real + benign_extra_real + heavy_selected
     if holdout_source:
         train_part = [r for r in all_rows if str(r.get("source_dataset") or "") != holdout_source]
         val_part = [r for r in all_rows if str(r.get("source_dataset") or "") == holdout_source]
@@ -333,6 +363,7 @@ def build_bundle(
     report = build_evaluation_report(bundle)
     report["dataset_source"] = (
         "Stratosphere IoT-23 (6 captures) + CTU-13 S10 (Rbot DDoS + Normal)"
+        + (f" + CIC-IDS2017/CSE-CIC-IDS2018 ({len(cic_features)} rows)" if cic_features else "")
         + (f" + real benign Wi-Fi/MAWI ({len(benign_extra_real)} rows)" if benign_extra_real else "")
         + (f" + ingested real PCAPs ({len(ingested_real)} rows)" if ingested_real else "")
         + (" + heavy labeled wire PCAP corpus" if heavy_selected else "")
@@ -373,6 +404,7 @@ def main() -> None:
     parser.add_argument("--output-dir", default="models_bundle")
     parser.add_argument("--epochs", type=int, default=350)
     parser.add_argument("--holdout-source", default="", help="Optional source_dataset held out for validation")
+    parser.add_argument("--include-cic-csvs", action="store_true", help="Opt-in: include staged CIC batch CSV slices (experimental)")
     args = parser.parse_args()
     res = build_bundle(
         Path(args.datasets_dir),
@@ -380,6 +412,7 @@ def main() -> None:
         Path(args.output_dir),
         epochs=args.epochs,
         holdout_source=args.holdout_source,
+        include_cic_csvs=args.include_cic_csvs,
     )
     print(json.dumps(res, indent=2))
 
