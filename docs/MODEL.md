@@ -24,16 +24,19 @@ models_bundle/
                                 production_accuracy_claim: false
 ```
 
-Exact facts from `models_bundle/evaluation_report.json` (`trained_at: 2026-12-21T09:42:47Z`, `split_mode: per_source_temporal_70_30`, identity fields stripped: `src_ip`, `dst_ip`, `flow_id`):
+Exact facts from `models_bundle/evaluation_report.json` (`v2.8.1`–`v2.8.3`, `split_mode: per_source_temporal_70_30`, `feature_selection: per_class_domain_invariant`, identity fields stripped: `src_ip`, `dst_ip`, `flow_id`):
 
-- **Total rows:** **`9,720`** (**`7,800` real = `80.25%`**, `1,920` synthetic = `19.75%`)
+- **Total rows:** **`11,596`** (**`9,676` real = `83.44%`**, `1,920` synthetic = `16.56%`)
   - **`IoT-23` (real):** `4,600` flows across 6 captures (`34-1`, `1-1`, `8-1`, `20-1`, `21-1`, `42-1`)
-  - **`CTU-13-S10` (real):** `1,600` flows (Rbot DDoS + university normal background)
+  - **`CTU-13-S10` (real):** `1,600` flows (800 Rbot DDoS + 800 university normal background)
   - **`real-dga-674k` (real):** `1,600` DNS flows sampled from the 674,898-domain real DGA/legit pool
+  - **`MAWI-2025-benign` (real):** `1,200` ISP backbone flows (high-rate benign negatives)
+  - **`live-wifi-benign` (real):** `676` home/hotspot Wi-Fi flows (single-source HTTPS benign negatives)
   - **`heavy_wire_corpus` (synthetic wire-format PCAP):** `1,920` flows (`560` TLS anomaly, `560` exfiltration, `800` same-source benign retained to prevent cross-source shortcut bias)
-- **Feature count:** **`122`** numeric features (missing values stay `null` until median-imputed on train)
-- **Macro validation (`threshold=0.50`):** **F1 `0.9235`**, **PR-AUC `0.9684`**, **Precision `0.9305`**, **Recall `0.9169`**, **FPR `0.0049`**
-- **Disclosure:** `production_accuracy_claim: false`. These metrics describe the local chronological validation split only — **not production/field accuracy**.
+- **Feature selection:** per-class domain-invariant behavioral whitelists (`CLASS_FEATURE_WHITELIST` in `diodeguard/models/bundle.py`) — removes raw `dst_port`, `missing_bytes_*`, `*_is_estimate`, `window_seconds`, `ARP`/`ICMP`, raw TLS hash strings, and cross-class leakage.
+- **Macro validation (`3,479` held-out rows, `threshold=0.50`):** **F1 `0.9012`**, **Precision `0.9244`**, **Recall `0.8810`**, **FPR `0.0046`**
+- **Unseen real-traffic FPR checks:** `live_wifi.pcapng` (`0/676` = **`0.00%`**; held-out last 30%: `0/203` = **`0.00%`**), `MAWI-2025` unseen pkts `2000..3000` (`0/1,000` = **`0.00%`**), `data/wire_demo.pcap` (`2/71` = **`2.82%`**, down from `26/71 = 36.6%`).
+- **Disclosure:** `production_accuracy_claim: false`. These metrics describe the local chronological validation split and sample captures only — **not production/field accuracy**.
 
 See [`docs/MODEL_CARD.md`](MODEL_CARD.md) for the per-class validation table, the **25-family DGA GBDT** (`models_bundle/dga_gbdt.json`, calibrated at `FPR <= 1%`), and the **benign-only calibrated Exfiltration `IsolationForest`** (`var/reports/exfil_iforest.json`).
 

@@ -69,7 +69,7 @@ The synthetic demo fixture is simulated traffic, not live production traffic. He
 - Detector classes implement a common interface returning threat class, raw score/confidence, severity, evidence dictionary, reason, detector id, and model version.
 - MVP detectors cover all six classes: `ddos.rolling_window`, `recon.scan_fanout`, `c2.beacon_periodicity`, `dns.entropy_ngram`, `tls.metadata_rarity`, `exfil.directional_ratio`.
 - TLS metadata alerts require explicit rarity or correlated signals (fingerprint novelty + destination novelty + timing/size anomaly); they are risk indicators, never malware verdicts or payload inspection. Fingerprint alone is not a malware verdict.
-- **Detection profiles (`v2.5.0`–`v2.7.1`):** `PipelineConfig.detection_profile` supports **`standard`** (fixtures & golden tests), **`balanced_live`** (home Wi-Fi / mobile hotspot), and **`public_high_noise`** (shared campus/airport/govt Wi-Fi with multicast/discovery exclusion, longer warm-up, higher NAT fan-out/exfil floors). Every alert includes `triggered_rule`, `why_it_fired` (integer source counts), and `suggested_next_step`.
+- **Detection profiles (`v2.5.0`–`v2.8.3`):** `PipelineConfig.detection_profile` supports **`standard`** (fixtures & golden tests), **`balanced_live`** (home Wi-Fi / mobile hotspot — ignores HTTPS server-reply keepalives `443 → ephemeral`, DNS-53 lookups after CDN browsing, and IPv6 `fe80:`/`ICMPv6` NDP), and **`public_high_noise`** (shared campus/airport/govt Wi-Fi with multicast/discovery exclusion, longer warm-up, higher NAT fan-out/exfil floors). Every alert includes `triggered_rule`, `why_it_fired` (integer source counts), and `suggested_next_step`.
 - **Alert deduplication** uses deterministic keys with a configurable fixed suppression window, `repeat_count`, escalation-only re-emit, and bounded key state; suppressed duplicates are counted.
 - `JSONLAlertSink` writes validated append-only JSONL locally.
 
@@ -114,7 +114,24 @@ Alert filters cover threat class, severity, confidence range, time range (all / 
 - Optional **scikit-learn Isolation Forest** adapter: fits on benign training rows, exports trees into the JSON artifact, and scores them with pure-Python path-length logic in `inference.py`. Requires `scikit-learn` only at training time.
 - Optional **LightGBM** adapter: exports boosted trees into the JSON artifact and scores them with pure-Python GBDT tree traversal. Requires `lightgbm` only at training time.
 - Optional model paths raise a clear `ImportError` naming the missing package when the dependency is absent; `inference.py` and `gbdt.py` never import scikit-learn or LightGBM. On the primary Windows dev machine `scikit-learn` and `numpy` are installed (used for training optional adapters and the pure-JSON DGA GBDT), while `lightgbm`, `xgboost`, and `torch` remain optional and uninstalled.
-- **Per-class bundle (`diodeguard/models/bundle.py`, `scripts/build_real_bundle.py`, `scripts/train_models.py`):** trains one-vs-rest models for each of the six threat classes with per-source chronological 70/30 splits (zero IP/`flow_id` features). The shipped `models_bundle/` contains **`9,720` rows (`80.25%` real:** `4,600` IoT-23 + `1,600` CTU-13 S10 + `1,600` real 25-family DGA + `1,920` heavy wire PCAP, **`122` features**), Macro **F1 `0.9235`**, **PR-AUC `0.9684`**, **FPR `0.0049`** (`production_accuracy_claim: false`), plus **`models_bundle/dga_gbdt.json`** (`202 KB`, 60 trees, `0.0` sklearn parity). See [`docs/MODEL.md`](docs/MODEL.md) and [`docs/MODEL_CARD.md`](docs/MODEL_CARD.md).
+- **How the shipped ML bundle works (`models_bundle/`, `v2.8.1`–`v2.8.3`):**
+  - Trains **6 one-vs-rest binary classifiers** with **domain-invariant per-class feature whitelists** (`CLASS_FEATURE_WHITELIST` in `diodeguard/models/bundle.py`) — stripping dataset-shortcut leakage (`dst_port`, `missing_bytes_*`, `*_is_estimate`, `window_seconds`, `ARP`/`ICMP`, raw TLS hashes, and cross-class features) plus all host identities (`src_ip`, `dst_ip`, `flow_id`).
+  - Split is **per-source chronological 70/30** (no random-row leakage). Inference (`diodeguard/models/inference.py`, `gbdt.py`) is **100% pure Python JSON** (zero runtime `sklearn`/`torch`).
+  - **Dataset sources — `11,596` rows (`9,676` = `83.44%` real, `1,920` = `16.56%` synthetic):**
+    | Source | Type | Rows | Used For |
+    |---|---|---:|---|
+    | **Stratosphere IoT-23** (6 captures: `34-1`, `1-1`, `8-1`, `20-1`, `21-1`, `42-1`) | Real malware PCAP/Zeek | 4,600 | `ddos`, `reconnaissance`, `c2_beaconing`, benign IoT |
+    | **CTU-13 Scenario 10** (Rbot) | Real botnet NetFlow | 1,600 | `ddos` (800) + benign university flows (800) |
+    | **Real 25-Family DGA Pool** (`real-dga-674k`) | Real domain dataset | 1,600 | `dga_dns_tunnelling` + benign DNS |
+    | **MAWI 2025 ISP Backbone** (`mawi_2025_slice.pcap`) | Real passive backbone | 1,200 | High-rate benign negatives (prevents HTTPS/backbone false DDoS) |
+    | **Live Wi-Fi Capture** (`live_wifi.pcapng`) | Real home/hotspot Wi-Fi | 676 | Single-source HTTPS benign negatives |
+    | **Heavy Wire Corpus** (`heavy_labeled.pcap`) | Synthetic wire PCAP | 1,920 | `encrypted_session_anomaly` (560), `data_exfiltration` (560), same-source benign (800) |
+  - **Verified `v2.8.1`+ results (`production_accuracy_claim: false`):**
+    - Held-out macro validation (`3,479` rows): **F1 `0.9012`**, **Precision `0.9244`**, **Recall `0.8810`**, **FPR `0.0046`**
+    - **`live_wifi.pcapng` (all 676 / held-out 203):** **`0.00%` FPR** (down from `88.2%` before benign Wi-Fi/MAWI negatives!)
+    - **`MAWI-2025` (strictly unseen pkts `2000..3000`):** **`0.00%` FPR**
+    - **`data/wire_demo.pcap` (71 wire pkts):** **`2/71 (2.82%)`** flagged (down from `26/71 = 36.6%`)
+    - Plus **`models_bundle/dga_gbdt.json`** (`202 KB`, 60 trees, 25 real DGA families, `0.0` sklearn parity). See [`docs/MODEL.md`](docs/MODEL.md) and [`docs/MODEL_CARD.md`](docs/MODEL_CARD.md).
 - **Deterministic labeled synthetic dataset (`diodeguard/synthetic.py`):** generates interleaved benign + six-class feature records for local ML exercises and tests; all reported synthetic metrics are fixture-only and explicitly not production accuracy.
 - **Synthetic ML simulation (`diodeguard/models/simulation.py`, `scripts/simulate_ml.py`):** trains a per-class bundle on generated synthetic features and scores exported/replayed feature snapshots, returning per-class validation metrics, thresholds, per-record model scores, trigger counts, feature coverage, `production_accuracy_claim: false`, and a synthetic-simulation disclosure. It is advisory only, never changes deterministic heuristic alerts, and never adds payload data.
 
@@ -295,7 +312,7 @@ Stress overloading (`scripts/stress_benchmark.py --events 20000 --buffer-capacit
 
 ## Tests
 
-The pytest suite currently contains **238 tests** across 37 test modules (latest local run: `238 passed, 1 warning` with `python -m pytest --ignore=grill_lab -q`). Coverage includes schema/normalization, golden regression, SHA-256 `prev_hash` forensics, streaming 5-tuple flow aggregation (`diodeguard/flow_agg.py`), pure-ACK & Wi-Fi false-positive guards, escalation-only deduplication, JA3/JA4/JA3S & QUIC long/short-header parsing, Windows `DLT_NULL` loopback capture, Suricata `eve.json` cross-sensor correlation, audited allowlist & live incident triage persistence (`incident|{class}|{src}|{dst}`), loopback-only FastAPI + SSE console API (`tests/test_api.py`), optional `companion/` safety guardrails, Two-Stage Cascade & pure-Python GBDT parity (`0.0`), adapters (JSONL/PCAP/pcapng/NetFlow v5/v9/IPFIX/sFlow/Zeek/Suricata), collector/queue/retention/signing/health/worker/soak, and strict zero-network AST safety enforcement across all **46/46** core files (`tests/test_safety.py`).
+The pytest suite currently contains **241 tests** across 37 test modules (latest local run: `241 passed, 1 warning` with `python -m pytest --ignore=grill_lab -q`). Coverage includes schema/normalization, golden regression, SHA-256 `prev_hash` forensics, streaming 5-tuple flow aggregation (`diodeguard/flow_agg.py`), pure-ACK & Wi-Fi/mobile-hotspot false-positive guards (HTTPS server-reply keepalives, DNS-53 lookups, IPv6 `fe80:`/`ICMPv6` NDP), escalation-only deduplication, JA3/JA4/JA3S & QUIC long/short-header parsing, Windows `DLT_NULL` loopback capture, Suricata `eve.json` cross-sensor correlation, audited allowlist & live incident triage persistence (`incident|{class}|{src}|{dst}`), loopback-only FastAPI + SSE console API (`tests/test_api.py`), optional `companion/` safety guardrails, Two-Stage Cascade & pure-Python GBDT parity (`0.0`), adapters (JSONL/PCAP/pcapng/NetFlow v5/v9/IPFIX/sFlow/Zeek/Suricata), collector/queue/retention/signing/health/worker/soak, and strict zero-network AST safety enforcement across all **46/46** core files (`tests/test_safety.py`).
 
 ```bash
 python -m pytest -q
@@ -370,7 +387,7 @@ P15/
     health_server.py
     train_models.py
     simulate_ml.py
-  tests/               # 238 tests across 37 test modules
+  tests/               # 241 tests across 37 test modules
   api/                 # loopback-only FastAPI + SSE server & live tshark streamer
   web/                 # React + Vite + TypeScript + Tailwind + Recharts SOC console
   companion/           # optional out-of-band firewall companion (outside diodeguard/)

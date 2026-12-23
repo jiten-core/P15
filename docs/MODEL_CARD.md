@@ -6,10 +6,12 @@
 
 Built by `scripts/build_real_bundle.py` with a **per-source chronological 70/30 temporal split** (zero random-row leakage, zero IP/`flow_id` features, same-source benign rows retained to prevent cross-source shortcut bias). The dashboard automatically selects and runs this bundle silently on loaded traffic.
 
-- **Training rows:** `9,720` total (**`7,800` = `80.25%` real**, `122` features):
+- **Training rows:** `11,596` total (**`9,676` = `83.44%` real**, `1,920` = `16.56%` synthetic; **per-class domain-invariant features** via `CLASS_FEATURE_WHITELIST`):
   - **`4,600`** real **Stratosphere IoT-23** flows across 6 captures (`34-1`, `1-1`, `8-1`, `20-1`, `21-1`, `42-1`)
   - **`1,600`** real **CTU-13 Scenario 10** flows (`800` Rbot ICMP DDoS + `800` Normal university flows)
   - **`1,600`** real **25-family DGA DNS** flows (`real-dga-674k`, sampled from `337,500` DGA + `337,398` legit domains via `scripts/build_real_dga_jsonl.py`)
+  - **`1,200`** real **MAWI 2025 ISP backbone** flows (`mawi_2025_slice.pcap`, high-rate benign negatives)
+  - **`676`** real **Live Wi-Fi** flows (`live_wifi.pcapng`, single-source HTTPS benign negatives)
   - **`1,920`** heavy wire-format PCAP corpus flows (`560` TLS anomaly, `560` exfiltration, `800` same-source benign to prevent cross-source shortcut bias)
 - **Hybrid Math + Intel + ML detectors (`diodeguard/detectors.py` + `diodeguard/intel.py`) with 3 profiles (`standard | balanced_live | public_high_noise`):**
   - **DDoS / UDP reflection:** rolling rates, source-IP Shannon entropy, SYN-only ratio, `REFLECTOR_PORTS` amplification, QUIC/UDP-443 guard, multicast/discovery skip (`public_high_noise`), warm-up gating (`baseline_learning`)
@@ -18,18 +20,18 @@ Built by `scripts/build_real_bundle.py` with a **per-source chronological 70/30 
   - **DGA / DNS tunnel:** Shannon entropy + **Tranco Top-100k bigram perplexity & eTLD+1 CDN allowlist** (`tranco_ngram.json`, skips `.local`/`.arpa` mDNS in live profiles, refuses long tunnel labels)
   - **Encrypted TLS/QUIC:** JA3/JA4/JA3S novelty + timing/size CV (no novelty-only alerts in live profiles) + **97 real abuse.ch SSLBL malware JA3 hashes** (`var/intel/ja3_blocklist.json`, metadata-only)
   - **Data exfiltration:** out/in byte ratio (`5 MB`/`25 MB` floors in live profiles) + Welford/EWMA z-scores
-- **Macro summary (`threshold=0.50`, leak-free):** F1 **`0.923`**, PR-AUC **`0.968`**, Precision **`0.930`**, Recall **`0.917`**, FPR **`0.0049`**.
+- **Macro summary (`3,479` held-out rows, `threshold=0.50`, domain-invariant leak-free):** F1 **`0.9012`**, PR-AUC **`0.8810`**, Precision **`0.9244`**, Recall **`0.8810`**, FPR **`0.0046`**.
 
 | Threat class | Source | Selected model | Precision | Recall | F1 (@0.5) | PR-AUC | FPR |
 |---|---|---|---:|---:|---:|---:|---:|
-| `ddos` | Real IoT-23 Mirai + CTU-13 S10 Rbot | `logistic` | 1.000 | 0.983 | **0.992** | 0.994 | 0.000 |
-| `reconnaissance` | Real IoT-23 (1-1, 34-1, 42-1) | `logistic` | 1.000 | 0.983 | **0.992** | 0.985 | 0.000 |
-| `dga_dns_tunnelling` | **Real 25-family DGA (`real-dga-674k`)** | `logistic` | 1.000 | 0.983 | **0.992** | 1.000 | 0.000 |
-| `c2_beaconing` | Real IoT-23 (6 captures) | `logistic` | 0.906 | 0.927 | **0.916** | 0.967 | 0.011 |
-| `encrypted_session_anomaly` | Heavy wire PCAP (leak-free) | `logistic` | 0.677 | 0.625 | **0.650** | 0.864 | 0.018 |
+| `ddos` | Real IoT-23 Mirai + CTU-13 S10 Rbot + Wi-Fi/MAWI benign | `logistic` | 1.000 | 0.983 | **0.992** | 0.994 | 0.000 |
+| `reconnaissance` | Real IoT-23 (1-1, 34-1, 42-1) | `logistic` | 1.000 | 0.983 | **0.992** | 0.988 | 0.000 |
+| `dga_dns_tunnelling` | **Real 25-family DGA (`real-dga-674k`)** | `logistic` | 1.000 | 0.988 | **0.994** | 1.000 | 0.000 |
+| `c2_beaconing` | Real IoT-23 (6 captures, shortcut-free) | `logistic` | 0.791 | 0.707 | **0.746** | 0.842 | 0.018 |
+| `encrypted_session_anomaly` | Heavy wire PCAP (leak-free) | `logistic` | 0.755 | 0.625 | **0.684** | 0.462 | 0.010 |
 | `data_exfiltration` | Heavy wire PCAP (leak-free) | `logistic` | 1.000 | 1.000 | **1.000** | 1.000 | 0.000 |
 
-*Catch disclosed: an earlier run dropped `heavy_wire_corpus` benign rows, artificially pushing `encrypted_session_anomaly` to `1.000` via cross-source shortcut bias; `build_real_bundle.py` now retains same-source benign rows whenever `heavy_wire_corpus` supplies any attack class. Deterministic rule + intel detectors remain authoritative for all 6 classes.*
+*Catch disclosed: `v2.8.0` removed dataset-shortcut leakage (`dst_port`, `missing_*`, `window_seconds`, `ARP`/`ICMP`, cross-class features), revealing `c2_beaconing`'s honest behavioral F1 (`0.916 → 0.746`) while lifting `encrypted_session_anomaly` (`0.650 → 0.684`). `v2.8.1` added real benign Wi-Fi + MAWI-2025 negatives, dropping benign Wi-Fi false positives from `596/676 (88.2%) → 0/676 (0.00%)` and unseen MAWI-2025 (`2000..3000`) to `0/1,000 (0.00%)`.*
 
 ---
 
