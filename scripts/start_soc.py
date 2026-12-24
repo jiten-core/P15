@@ -55,7 +55,9 @@ def _refresh_windows_path() -> None:
     try:
         import winreg
 
-        parts: list[str] = []
+        existing = [p for p in os.environ.get("PATH", "").split(";") if p]
+        seen = {p.rstrip("\\/").lower() for p in existing}
+        candidates: list[str] = []
         for hive, subkey in (
             (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
             (winreg.HKEY_CURRENT_USER, r"Environment"),
@@ -64,11 +66,20 @@ def _refresh_windows_path() -> None:
                 with winreg.OpenKey(hive, subkey) as key:
                     val, _ = winreg.QueryValueEx(key, "Path")
                     if val:
-                        parts.append(str(val))
+                        candidates.extend(os.path.expandvars(str(val)).split(";"))
             except OSError:
                 pass
-        if parts:
-            os.environ["PATH"] = ";".join(parts)
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            candidates.append(str(Path(local_app) / "Microsoft" / "WindowsApps"))
+        for entry in candidates:
+            entry = entry.strip()
+            norm = entry.rstrip("\\/").lower()
+            if entry and norm not in seen:
+                existing.append(entry)
+                seen.add(norm)
+        if existing:
+            os.environ["PATH"] = ";".join(existing)
     except Exception:
         pass
 

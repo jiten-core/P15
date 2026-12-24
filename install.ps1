@@ -22,7 +22,17 @@ Set-Location $Root
 function Refresh-EnvPath {
     $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")
     $user = [Environment]::GetEnvironmentVariable("Path", "User")
-    $env:Path = @($machine, $user) -join ";"
+    $winApps = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps"
+    $parts = @($env:Path, $machine, $user, $winApps) | Where-Object { $_ }
+    $seen = @{}
+    $merged = foreach ($seg in ($parts -join ";").Split(";")) {
+        $trim = $seg.Trim()
+        if ($trim -and -not $seen.ContainsKey($trim.ToLower())) {
+            $seen[$trim.ToLower()] = $true
+            $trim
+        }
+    }
+    $env:Path = $merged -join ";"
 }
 
 function Find-Python {
