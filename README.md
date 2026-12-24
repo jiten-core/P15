@@ -57,6 +57,14 @@ flowchart LR
 
 ---
 
+## Supported Platforms
+
+| Platform | Status | How to Run | Live Capture & Sensors |
+|---|---|---|---|
+| **Windows 10 / 11 (64-bit)** | **Primary** | Double-click `DiodeGuard.exe` (auto-setup) | `tshark`/`dumpcap` + Npcap (`LIVE NETWORK`), Suricata `7.0.10` (`winget`), Zeek if WSL2 installed |
+| **Linux (Ubuntu / Debian / etc.)** | **Supported** | `./install.sh` then `python3 scripts/start_soc.py --open-browser` | Native `dumpcap`/`tshark`, Suricata, and Zeek |
+| **macOS (Intel / Apple Silicon)** | **Supported** | `./install.sh` then `python3 scripts/start_soc.py --open-browser` | `tshark`/`dumpcap` (via Homebrew Wireshark) |
+
 ## How to Run (Simple Step-by-Step)
 
 ### Option 1: Fresh Windows PC (Recommended — One `DiodeGuard.exe`)
@@ -107,7 +115,8 @@ python -m diodeguard.cli --input data/demo_flows.jsonl --output var/alerts.jsonl
 ```
 
 ### Quick Troubleshooting
-- **`LIVE NETWORK` didn't appear right after installing Npcap:** Close the window and double-click `DiodeGuard.exe` once more (Windows needs a moment to expose the new Npcap service to new processes).
+- **`LIVE NETWORK` didn't appear right after installing Npcap:** Close the window and **relaunch `DiodeGuard.exe` once** (Windows needs a fresh process to see the new Npcap driver service). If it still shows Demo mode, **restart your PC once** and launch `DiodeGuard.exe` again.
+- **Wireshark installer says exit code `1603` / reboot pending:** `DiodeGuard.exe` automatically upgrades VC++ Redistributable x64 first and retries interactively. If Windows already had a pending update (`MsiSystemRebootPending`), **restart your PC once** and run `DiodeGuard.exe --reset-setup`.
 - **Port `8000` already in use (`Errno 10048`):** Run `stop_all.bat` or close the previous DiodeGuard window first.
 - **Re-run first-time setup anytime:** `DiodeGuard.exe --reset-setup` *(optional dev/ML extras: `--dev-extras`)*.
 - **First-launch error details:** Check `var/logs/setup.log`.
