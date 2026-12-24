@@ -220,6 +220,9 @@ Three built-in detection profiles: **`standard`** (fixtures & golden tests), **`
 - **Scaling to 1 Gbps+:** run Zeek/Suricata C/C++ extraction upstream + sharded workers — see [docs/HIGH_SPEED_INGEST.md](docs/HIGH_SPEED_INGEST.md).
 
 ### ML Bundle (`models_bundle/` — `11,596` rows, **`83.44%` real**)
+- **Two-Stage Hybrid Pipeline:** Stage 1 deterministic math + offline intel (`Tranco`, `97 JA3` hashes) handles clear hits immediately; Stage 2 runs **trained, calibrated ML models** only on ambiguous/borderline flows (advisory only — never overwrites Stage 1 alerts).
+- **Trained Offline, Pure-Python at Runtime:** Models are trained offline with `scikit-learn` / `LightGBM` (`6` per-class logistic classifiers + `DGA` GBDT `60` trees + `Exfil` IsolationForest) and exported to plain JSON (`~260 KB`). Runtime inference needs **zero** ML libraries inside `diodeguard/`.
+
 | Source | Type | Rows | Used For |
 |---|---|---:|---|
 | **Stratosphere IoT-23** (6 captures) | Real | 4,600 | `ddos`, `reconnaissance`, `c2_beaconing`, benign |
@@ -232,6 +235,12 @@ Three built-in detection profiles: **`standard`** (fixtures & golden tests), **`
 - **Macro held-out validation (`3,479` rows, domain-invariant per-class features):** **F1 `0.9012`** · **PR-AUC `0.8810`** · **Precision `0.9244`** · **Recall `0.8810`** · **FPR `0.0046`**.
 - **Unseen real-traffic FPR checks:** `live_wifi.pcapng` **`0/676 (0.00%)`** · held-out last 30% **`0/203 (0.00%)`** · unseen `MAWI-2025` (`2000..3000`) **`0/1,000 (0.00%)`** · `data/wire_demo.pcap` **`2/71 (2.82%)`**.
 - **Pure-Python inference:** zero runtime `scikit-learn`/`torch` dependency (`dga_gbdt.json`, 202 KB, `0.0` sklearn parity). Full details in [docs/MODEL_CARD.md](docs/MODEL_CARD.md).
+
+### Optional Advisory LLM Copilot (BYO API Key or Local Model)
+- **Strictly outside `diodeguard/`** (`api/copilot_client.py`) — the detection core stays **100% zero-LLM and zero-network** (`46/46` AST-clean).
+- **Disabled by default** — DiodeGuard detects all 6 threat classes with zero LLM API key required.
+- **Configure right in the UI:** Open **AI / ML Lab -> Optional Advisory LLM Copilot (Outside Core)** to connect a local model (**Ollama**, **LM Studio**) or any OpenAI-compatible API (**OpenAI**, **OpenRouter**, **Groq**, **Gemini**, or **Custom URL**).
+- **Local & safe:** Saved locally in `var/state/llm_config.json` with API keys masked in responses (`GET/POST/DELETE /api/llm/config`, `POST /api/llm/test`). Strictly advisory only — summarizes structured alerts, never replaces Stage 1/2 detection, and never sends packet payloads.
 
 ---
 
