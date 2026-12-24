@@ -6,7 +6,7 @@
 
 Built by `scripts/build_real_bundle.py` with a **per-source chronological 70/30 temporal split** (zero random-row leakage, zero IP/`flow_id` features, same-source benign rows retained to prevent cross-source shortcut bias). The dashboard automatically selects and runs this bundle silently on loaded traffic.
 
-- **Training rows:** `11,596` total (**`9,676` = `83.44%` real**, `1,920` = `16.56%` synthetic; **per-class domain-invariant features** via `CLASS_FEATURE_WHITELIST`):
+- **Training rows:** `11,596` total (**`9,676` = `83.44%` real**, `1,920` = `16.56%` synthetic; **per-class domain-invariant features** via `CLASS_FEATURE_WHITELIST` — identity fields `src_ip`, `dst_ip`, `flow_id` stripped before training):
   - **`4,600`** real **Stratosphere IoT-23** flows across 6 captures (`34-1`, `1-1`, `8-1`, `20-1`, `21-1`, `42-1`)
   - **`1,600`** real **CTU-13 Scenario 10** flows (`800` Rbot ICMP DDoS + `800` Normal university flows)
   - **`1,600`** real **25-family DGA DNS** flows (`real-dga-674k`, sampled from `337,500` DGA + `337,398` legit domains via `scripts/build_real_dga_jsonl.py`)
@@ -31,7 +31,11 @@ Built by `scripts/build_real_bundle.py` with a **per-source chronological 70/30 
 | `encrypted_session_anomaly` | Heavy wire PCAP (leak-free) | `logistic` | 0.755 | 0.625 | **0.684** | 0.462 | 0.010 |
 | `data_exfiltration` | Heavy wire PCAP (leak-free) | `logistic` | 1.000 | 1.000 | **1.000** | 1.000 | 0.000 |
 
-*Catch disclosed: `v2.8.0` removed dataset-shortcut leakage (`dst_port`, `missing_*`, `window_seconds`, `ARP`/`ICMP`, cross-class features), revealing `c2_beaconing`'s honest behavioral F1 (`0.916 → 0.746`) while lifting `encrypted_session_anomaly` (`0.650 → 0.684`). `v2.8.1` added real benign Wi-Fi + MAWI-2025 negatives, dropping benign Wi-Fi false positives from `596/676 (88.2%) → 0/676 (0.00%)` and unseen MAWI-2025 (`2000..3000`) to `0/1,000 (0.00%)`.*
+*Exact catch & engineering decisions disclosed (verified against `models_bundle/evaluation_report.json`):*
+- **Shortcut leakage removed:** Switching to per-class domain-invariant behavioral whitelists (`CLASS_FEATURE_WHITELIST` — excluding raw `dst_port`, `missing_*`, `window_seconds`, `ARP`/`ICMP`, raw TLS hash strings, and cross-class features) revealed `c2_beaconing`'s honest behavioral F1 (`0.916 -> 0.746`) while lifting `encrypted_session_anomaly` (`0.650 -> 0.684`).
+- **Real benign high-rate negatives added:** Mixing `live_wifi.pcapng` (`676` rows) and `mawi_2025_slice.pcap` (`1,200` rows) dropped benign Wi-Fi ML false positives from **`596/676 (88.2%) -> 0/676 (0.00%)`**, held-out last 30% to **`0/203 (0.00%)`**, and unseen `MAWI-2025` (`2000..3000`) to **`0/1,000 (0.00%)`**.
+- **Anonymized CIC batch CSVs tested & rejected:** Mixing `CIC-IDS2017` / `CSE-CIC-IDS2018` batch CSVs (`17,996` rows, `89.33%` real) degraded Macro F1 (`0.901 -> 0.763`), cut Infiltration recall (`0/240`), and spiked benign FPR (`0.00% -> 22.34%` Wi-Fi, `0.00% -> 36.30%` MAWI) because anonymized CSVs lack `src_ip`/`dst_ip` needed for streaming pair/window features. The mapper (`scripts/import_cic_csvs.py`) stays opt-in only (`--include-cic-csvs`).
+- **`v2.10.0` C2 periodicity features added:** `pair_interval_autocorr` (lag `1..6` normalized autocorrelation) and `pair_gap_mad_ratio` (robust MAD/median gap ratio) are now computed in pure Python (`diodeguard/features.py`) and whitelisted for future C2 retraining.
 
 ---
 
@@ -63,7 +67,7 @@ All models run **pure-Python inference** (`diodeguard/models/inference.py`) on p
 
 | Bundle Path | Dataset & Size | Split Strategy | Validation Highlights (`production_accuracy_claim: false`) |
 |---|---|---|---|
-| `models_bundle/` | **Current default shipped bundle (`v2.8.1`–`v2.10.0`)** (`11,596` rows, **`83.44%` real**: `4,600` IoT-23 + `1,600` CTU-13 S10 + `1,600` real DGA + `1,200` MAWI-2025 benign + `676` live Wi-Fi benign + `1,920` heavy wire PCAP; domain-invariant per-class features) | Per-source 70/30 chronological | **Macro F1 `0.9012`**, PR-AUC **`0.8810`**, Precision **`0.9244`**, Recall **`0.8810`**, FPR **`0.0046`** · **`0.00%` FPR** on `live_wifi.pcapng` & unseen `MAWI-2025` (`2000..3000`) |
+| `models_bundle/` | **Current default shipped bundle (`v2.10.0`)** (`11,596` rows, **`83.44%` real**: `4,600` IoT-23 + `1,600` CTU-13 S10 + `1,600` real DGA + `1,200` MAWI-2025 benign + `676` live Wi-Fi benign + `1,920` heavy wire PCAP; domain-invariant per-class features) | Per-source 70/30 chronological | **Macro F1 `0.9012`**, PR-AUC **`0.8810`**, Precision **`0.9244`**, Recall **`0.8810`**, FPR **`0.0046`** · **`0.00%` FPR** on `live_wifi.pcapng` & unseen `MAWI-2025` (`2000..3000`) |
 | `var/corpus/models_bundle_heavy/` | 12,000-packet 2-wave wire-format corpus (121 features, 3,600 held-out) | 70/30 time-ordered | All 6 classes `logistic` · **Macro F1 `0.926`**, Precision **`1.000`**, Recall **`0.875`**, PR-AUC **`0.891`**, **FPR `0.000`** |
 | `var/datasets/models_bundle_iot23/` | **Real Stratosphere IoT-23 Scenario 34-1 (Mirai Botnet)** (23,145 real flows, 119 features, 6,944 held-out) | 70/30 time-ordered | **`ddos` (exported `isolation_forest`):** **F1 `0.9937`** (P `0.9879`, R `0.9996`, PR-AUC `0.99997`, FPR `0.0237`)<br>**`c2_beaconing` (`logistic`):** **F1 `0.9674`** (P `0.9380`, R `0.9986`, PR-AUC `0.8716`, FPR `0.0305`) |
 

@@ -1,24 +1,17 @@
 # DiodeGuard
 
 **Passive, metadata-only cyber threat detection for unidirectional IP traffic.**  
-*"Intelligence out, nothing in."*
+*"Intelligence out, nothing in."*  
+**Team ThreatZero** · Hack-A-Throne 2027 · Problem Statement **P15** (*AI-Based Detection of Cyber Threats in Unidirectional IP Traffic*)
 
 [![Release](https://img.shields.io/badge/release-v2.10.0-111827?style=flat-square)](https://github.com/jiten-core/P15/releases/tag/v2.10.0)
 [![Tests](https://img.shields.io/badge/pytest-241%20passed-10b981?style=flat-square)](#verification)
 [![Safety](https://img.shields.io/badge/core%20AST%20scan-46%2F46%20zero--network-10b981?style=flat-square)](docs/CONSTRAINTS.md)
 [![License](https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square)](LICENSE)
 
-DiodeGuard monitors a **one-way** stream of IP traffic (mirror/SPAN port, hardware data diode, or replay files) to detect, classify, and score **all 6 required cyber threats** in near real time — with **zero return path**, **zero payload decryption**, and **zero stored payloads**.
+DiodeGuard monitors a **one-way** stream of IP traffic (SPAN/mirror port, hardware data diode, or local replay files) to detect, classify, and score **all 6 required cyber threats** in near real time — with **zero return path**, **zero payload decryption**, and **zero stored payloads**.
 
-![DiodeGuard Passive SOC Console](docs/screenshots/monitor_dark.png)
-
-| Live Wi-Fi (Light, `0` False Alerts) | Incident Advisory Drawer | AI / ML Lab (`83.44%` Real) |
-|---|---|---|
-| ![Monitor Light](docs/screenshots/monitor_light.png) | ![Incident Drawer](docs/screenshots/incident_drawer_dark.png) | ![AI ML Lab](docs/screenshots/ml_lab_dark.png) |
-
-| Alerts & Evidence | Traffic & Captures (0 Payloads) | Benchmark & Safety |
-|---|---|---|
-| ![Alerts Dark](docs/screenshots/alerts_dark.png) | ![Traffic Dark](docs/screenshots/traffic_dark.png) | ![Benchmark Dark](docs/screenshots/benchmark_safety_dark.png) |
+![DiodeGuard Unified Hybrid SOC — LIVE SPOOL loopback_lab.pcapng](docs/screenshots/monitor_dark.png)
 
 ---
 
@@ -33,8 +26,12 @@ flowchart LR
   DIODE["Hardware Data Diode\n(1-Way Only)"]
   TAP -- "Read-Only Copy" --> DIODE
 
+  subgraph SIDECAR["Passive Sidecars (Outside Core)"]
+    WS["Wireshark dumpcap / tshark\nZeek logs · Suricata eve.json"]
+  end
+
   subgraph CORE["diodeguard/ Enclave Core (0 Sockets · 0 Payloads)"]
-    ING["Adapters\nPCAP/pcapng · NetFlow · IPFIX\nsFlow · Zeek · Suricata"]
+    ING["Read-Only Adapters\nPCAP/pcapng · NetFlow · IPFIX\nsFlow · Zeek · Suricata"]
     FEAT["Event-Time Windows\nSketches · C2 Autocorr · Baselines"]
     S1["Stage 1: Math + Intel\n6 Detectors · Tranco · 97 JA3"]
     S2["Stage 2: Pure-Python ML\nAdvisory · 83.44% Real Data"]
@@ -44,17 +41,19 @@ flowchart LR
     S1 -- "Ambiguous" --> S2 --> OUT
   end
 
-  DIODE -- "ONE WAY ->" --> ING
+  DIODE -- "ONE WAY ->" --> WS --> ING
   CORE -. "X NO RETURN PATH\n(No probes, handshakes, or auto-blocks)" .-> PROD
 
-  SOC["Unified Hybrid React + FastAPI SOC\n127.0.0.1:8000 (SSE Live Stream)"]
+  SOC["Unified Hybrid React + FastAPI SOC\n127.0.0.1:8000 (REST + SSE Live Stream)"]
   OUT --> SOC
 ```
+
+![DiodeGuard 16:9 Unidirectional Passive SOC Architecture](docs/screenshots/07_architecture_slide_16x9.jpg)
 
 - **`diodeguard/`** — pure-stdlib core, **0 sockets, 0 subprocesses, 0 `urllib` imports, 0 LLM dependencies** (`46/46` files verified by `tests/test_safety.py`).
 - **`api/` & `web/`** — loopback-only FastAPI + SSE server and React + Vite + TypeScript + Tailwind + Recharts SOC console (strictly **outside** `diodeguard/`).
 - **`dashboard/`** — Streamlit fallback UI.
-- **`companion/`** — optional out-of-band firewall example (dry-run by default; outside the monitoring enclave).
+- **`companion/`** — optional out-of-band firewall companion example (dry-run by default; **outside** the monitoring enclave).
 
 ---
 
@@ -72,16 +71,74 @@ flowchart LR
 python3 scripts/start_soc.py
 ```
 
-**CLI Demo (No UI Needed):**
+**CLI Demo (No UI Required):**
 ```bash
 python -m diodeguard.cli --input data/demo_flows.jsonl --output var/alerts.jsonl
 ```
 
 ---
 
+## External Tools, Integrations & What Each One Does
+
+All external tools sit strictly **outside** `diodeguard/` so the detection core stays pure, passive, and zero-network.
+
+| Tool / Integration | Role in DiodeGuard | Required? | Where Wired |
+|---|---|---|---|
+| **Wireshark (`dumpcap` / `tshark`)** | Passive live packet capture into rotating `.pcapng` spool files + live header/DNS/SNI metadata streaming (supports Windows Npcap `DLT_NULL` loopback). | Optional (for live capture) | `scripts/capture_spool.py`, `api/live_capture.py`, `diodeguard/adapters/pcap.py` |
+| **Suricata (`eve.json`)** | Passive cross-sensor alert ingestion & correlation (**`DG+S`** consensus badge when DiodeGuard and Suricata agree). | Optional | `diodeguard/adapters/suricata.py`, `diodeguard/correlator.py` |
+| **Zeek (`conn`/`dns`/`ssl` logs)** | High-speed C/C++ upstream metadata extractor for 1 Gbps+ links (TSV/JSON logs tailed read-only with persisted header state). | Optional (1 Gbps+ recommended) | `diodeguard/adapters/zeek.py`, [docs/HIGH_SPEED_INGEST.md](docs/HIGH_SPEED_INGEST.md) |
+| **NetFlow v5/v9 · IPFIX · sFlow v5** | Binary flow-export ingestion for enterprise routers/switches without packet mirroring. | Built-in | `diodeguard/adapters/` |
+| **Safe Lab Testing (`loopback_lab.py` / WSL2 netns)** | Harmless local attack generation strictly targeting **`127.0.0.1`** or isolated no-internet netns (`10.99.0.0/24`) — zero packets leave the host. *(Never runs Nmap/floods against Wi-Fi, LAN, or external IPs.)* | Optional (testing) | `scripts/lab/loopback_lab.py`, `scripts/lab/wsl_netns_lab.sh`, [docs/VM_LAB_GUIDE.md](docs/VM_LAB_GUIDE.md) |
+| **Loopback REST + SSE API (`api/server.py`)** | Local-only API (`127.0.0.1:8000`) serving the React SOC, filtered incidents, traffic explorer, ML evaluation, triage, allowlist, and offline rule downloads. | Built-in (Primary UI) | `api/server.py`, `api/state.py` |
+| **Offline Firewall/IDS Rule Packs** | Generates copy/download-only advisory snippets for **`nftables`**, **`iptables`**, **`Suricata`**, and **`Windows Firewall`** (`advisory_only: true`, `executed: false`). | Built-in (Advisory only) | `diodeguard/exporters.py`, `GET /api/mitigation/pack/{fmt}` |
+| **Optional LLM Copilot** | Structured-alert summarizer only (never a detector; disabled by default unless an API key is explicitly provided). | Optional (Off by default) | `api/copilot_client.py` (outside `diodeguard/`) |
+
+### Key Loopback API Endpoints (`http://127.0.0.1:8000`)
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `GET` | `/api/health`, `/api/safety` | Server health & machine-readable passive safety contract |
+| `GET` | `/api/overview` | Real KPIs, sensor health, 6-class counts, timeline, protocol mix |
+| `GET` | `/api/stream` | Live Server-Sent Events (SSE) stream (`1.0s` interval) |
+| `GET` | `/api/incidents?tab=actionable` | Risk-ranked grouped incidents (`actionable`, `baseline_learning`, `muted`, `escalated`, `all`) |
+| `GET` | `/api/traffic?mode=flows\|packets&filter=...` | Wireshark-style metadata explorer (0 payload columns, syntax validation) |
+| `GET` | `/api/traffic/flow/{flow_key}` | Follow Flow metadata stream (packet sizes, inter-arrival timing, 0 payloads) |
+| `GET` | `/api/ml`, `POST /api/ml/score` | Shipped ML bundle report + live advisory capture scoring |
+| `GET` | `/api/benchmark`, `/api/storage` | Measured benchmark reports & local on-disk storage layout |
+| `POST` | `/api/triage` | Persist local analyst labels (`ack`, `false_positive`, `escalated`, `open`) |
+| `GET/POST/DELETE` | `/api/allowlist` | Audited, reversible mute rules (`var/state/allowlist.json`) |
+| `GET` | `/api/mitigation/pack/{fmt}` | Download offline `nftables` / `iptables` / `suricata` / `winfw` advisory pack |
+
+---
+
+## SOC Console Walkthrough (Dark & Light Modes)
+
+### 1. Unified Hybrid Monitor — Quiet Live Wi-Fi vs. Active Lab Alert
+One clean console combines plain-English status (`Your Network Looks Safe Right Now` + **CAN see / NEVER sees** transparency strip) with all 5 expert tabs — no mode switching required.
+
+| Live Wi-Fi (Light Mode — `28,945` pkts, `0` False Alerts) | Slide-Over Incident Advisory Action Drawer (`ddos` HIGH) |
+|---|---|
+| ![Monitor Light](docs/screenshots/monitor_light.png) | ![Incident Drawer](docs/screenshots/incident_drawer_dark.png) |
+
+### 2. Alerts & Evidence + Wireshark-Style Traffic Explorer (`0` Payload Bytes)
+Grouped incidents with **Ack / False Pos / Escalate / Mute** + 5s Undo toast, and a metadata-only packet/flow explorer with display-filter syntax checks, quick chips, and **Follow Flow**.
+
+| Alerts & Evidence | Traffic & Captures (`Flows / Packets`, `0` Payloads) |
+|---|---|
+| ![Alerts Dark](docs/screenshots/alerts_dark.png) | ![Traffic Dark](docs/screenshots/traffic_dark.png) |
+
+### 3. AI / ML Lab + Benchmark & Safety
+
+| AI / ML Lab (`11,596` Rows, `83.44%` Real) | Benchmark & Safety (Storage & Safety Contract) |
+|---|---|
+| ![AI ML Lab](docs/screenshots/ml_lab_dark.png) | ![Benchmark Dark](docs/screenshots/benchmark_safety_dark.png) |
+
+Full gallery (Dark + Light, `1440×900`): [docs/screenshots/INDEX.md](docs/screenshots/INDEX.md)
+
+---
+
 ## 6 Threat Classes Detected
 
-| # | Threat Class (Exact Schema ID) | What It Looks For | Stage 1 Math/Intel | Stage 2 ML (advisory) |
+| # | Threat Class (Exact Schema ID) | What It Looks For | Stage 1 Math/Intel | Stage 2 ML (Advisory) |
 |---|---|---|---|---|
 | a | `ddos` | SYN floods, UDP reflection/amplification, spoofed bursts | Rolling 1s/10s/60s rates, entropy, QUIC/HTTPS guard | **F1 `0.992`**, FPR `0.000` |
 | b | `c2_beaconing` | Periodic check-ins toward few destinations | Inter-arrival mean/CV, `pair_interval_autocorr`, MAD ratio | **F1 `0.746`**, FPR `0.018` |
@@ -98,7 +155,7 @@ Three built-in detection profiles: **`standard`** (fixtures & golden tests), **`
 
 > **`production_accuracy_claim: false`** — all numbers below are local measured results on named hardware (Windows 11 / Python 3.15), never claimed as target-enclave production accuracy.
 
-### Throughput (Kept Strictly Separate!)
+### Throughput (Kept Strictly Separate)
 - **Pipeline replay (pre-parsed JSONL):** **`~5,025 ev/s`** sustained (`p95 = 0.41 ms`, `867 KB` RAM) on `data/demo_flows.jsonl`.
 - **Single-core raw Python PCAP parser:** **`325.35 pkt/s`** (`p95 = 4.40 ms`, `56.8 MB` RAM) tested on a **`1.063s` slice of a `~926 Mbps` MAWI 2025 ISP link** (`147,778` packets).
 - **Real Wi-Fi `.pcapng`:** **`~2,785 pkt/s`** (`676` packets, `0` parse errors).
@@ -114,9 +171,9 @@ Three built-in detection profiles: **`standard`** (fixtures & golden tests), **`
 | **Live Wi-Fi Capture** (`live_wifi.pcapng`) | Real | 676 | Single-source HTTPS benign negatives |
 | **Heavy Wire Corpus** (`heavy_labeled.pcap`) | Synthetic | 1,920 | `encrypted_session_anomaly`, `data_exfiltration`, same-source benign |
 
-- **Macro held-out validation (`3,479` rows, domain-invariant per-class features):** **F1 `0.9012`** · **Precision `0.9244`** · **Recall `0.8810`** · **FPR `0.0046`**.
+- **Macro held-out validation (`3,479` rows, domain-invariant per-class features):** **F1 `0.9012`** · **PR-AUC `0.8810`** · **Precision `0.9244`** · **Recall `0.8810`** · **FPR `0.0046`**.
 - **Unseen real-traffic FPR checks:** `live_wifi.pcapng` **`0/676 (0.00%)`** · held-out last 30% **`0/203 (0.00%)`** · unseen `MAWI-2025` (`2000..3000`) **`0/1,000 (0.00%)`** · `data/wire_demo.pcap` **`2/71 (2.82%)`**.
-- **Pure-Python inference:** zero runtime `scikit-learn`/`torch` dependency (`dga_gbdt.json`, 202 KB, `0.0` sklearn parity).
+- **Pure-Python inference:** zero runtime `scikit-learn`/`torch` dependency (`dga_gbdt.json`, 202 KB, `0.0` sklearn parity). Full details in [docs/MODEL_CARD.md](docs/MODEL_CARD.md).
 
 ---
 
@@ -128,14 +185,13 @@ Everything is organized under [`docs/`](docs/README.md):
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | One-way pipeline, adapters, enclave boundary, and SOC architecture |
 | [docs/CONSTRAINTS.md](docs/CONSTRAINTS.md) | 1-page P15 constraint compliance audit with test evidence |
-| [docs/MODEL_CARD.md](docs/MODEL_CARD.md) | Full dataset provenance, feature selection, and per-class ML metrics |
+| [docs/MODEL_CARD.md](docs/MODEL_CARD.md) | Exact dataset provenance, domain-invariant features, CIC rejection test, and per-class ML metrics |
 | [docs/HIGH_SPEED_INGEST.md](docs/HIGH_SPEED_INGEST.md) | 1 Gbps+ upstream Zeek/Suricata + sharded worker deployment |
-| [docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md) | Threat model, zero-network AST boundary, and loopback review |
+| [docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md) | Threat model, 46/46 zero-network AST boundary, and loopback review |
 | [docs/PROBLEM_STATEMENT.md](docs/PROBLEM_STATEMENT.md) | Exact mapping to the P15 problem statement requirements |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | Preflight, worker runtime, retention, signing, and health ops |
 | [docs/TAD.md](docs/TAD.md) | Deep Technical Architecture Document |
 | [docs/VM_LAB_GUIDE.md](docs/VM_LAB_GUIDE.md) | Safe isolated no-internet WSL2 / VM multi-host lab guide |
-| [docs/screenshots/](docs/screenshots/) | UI screenshots and architecture slide |
 
 ---
 
@@ -148,6 +204,17 @@ cd web && npm run build                  # 0 TypeScript / Vite errors
 
 ---
 
+## Team ThreatZero (Hack-A-Throne 2027 — Problem Statement P15)
+
+| Member | Program & Year | Role |
+|---|---|---|
+| **Jiten Sarvaiya** | Diploma IT (1st Year) | Team Leader · Architecture, Pipeline & SOC |
+| **Kushi Rohit** | Diploma IT (1st Year) | Member · Data, Testing & Docs |
+| **Jaynil Sathwara** | Diploma IT (1st Year) | Member · Features & Model Evaluation |
+| **Harsh Prajapati** | Diploma IT (1st Year) | Member · Demo, Labs & Verification |
+
+---
+
 ## Roadmap
 - Replace remaining **`1,920` synthetic rows (`16.56%`)** with real labeled TLS 1.3 / QUIC malware & enterprise exfiltration PCAPs (then evaluate optional 1D-CNN).
 - Optional opt-in live `.pcapng` ring-file partial-EOF tolerance in `SpoolCollector` (keeping static PCAP tests strict).
@@ -157,5 +224,3 @@ cd web && npm run build                  # 0 TypeScript / Vite errors
 
 ## Community & License
 [MIT License](LICENSE) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md)
-
-Built by **Team ThreatZero** (Hack-A-Throne 2027 — Problem Statement P15).
