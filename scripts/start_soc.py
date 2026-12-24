@@ -266,17 +266,19 @@ def run_first_time_setup_wizard(
     print("-" * 64)
 
     if mode is None:
-        print("Installing Full Passive Stack (Python + SOC deps + Wireshark/Npcap + Suricata + Zeek if WSL2 + Streamlit/pytest + ML extras)...")
-        print("  (Hidden flags: --setup-recommended  |  --setup-minimal)")
-        mode = "all"
+        print("Setting up DiodeGuard Passive Tools (zero ML/dev bloat — slim runtime ~15 MB):")
+        print("  Python 3.12 + slim SOC deps + Wireshark/Npcap + Suricata + Zeek (if WSL2)")
+        print("  Built-in adapters (no install needed): NetFlow v5/v9 · IPFIX · sFlow v5")
+        print("  (Hidden flags: --setup-recommended | --setup-minimal | --dev-extras)")
+        mode = "tools"
 
     print(f"\nRunning setup profile: {mode.upper()}")
     if log_fn:
         log_fn(f"setup_wizard mode={mode}")
 
-    install_ws = mode in ("recommended", "all")
-    install_suricata = mode == "all"
-    install_zeek = mode == "all"
+    install_ws = mode in ("tools", "recommended", "all")
+    install_suricata = mode in ("tools", "all")
+    install_zeek = mode in ("tools", "all")
     install_dev = mode == "all"
     install_ml = mode == "all"
 
@@ -336,7 +338,8 @@ def run_first_time_setup_wizard(
     print(f"  [{'OK' if suricata else '--'}] Suricata (optional):         {suricata or 'not installed'}")
     print(f"  [{'OK' if zeek_ok else '--'}] Zeek (optional):             {zeek_detail}")
     if not live_ok and install_ws:
-        print("  Tip: If you skipped Npcap during Wireshark install, re-run Wireshark setup and check Npcap.")
+        print("  [!] Npcap driver is missing or disabled.")
+        print("      Install Npcap from https://npcap.com/#download (or re-run Wireshark setup with 'Install Npcap' checked).")
     print("  Tip: Re-run this wizard anytime with:  DiodeGuard.exe --reset-setup")
     print("=" * 64 + "\n")
     return py, receipt
@@ -466,8 +469,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--no-health", action="store_true", help="Skip loopback health server")
     parser.add_argument("--no-bootstrap", action="store_true", help="Skip first-run setup wizard and auto-install")
     parser.add_argument("--reset-setup", action="store_true", help="Re-run the first-time setup wizard")
-    parser.add_argument("--setup-recommended", action="store_true", help="Non-interactive recommended setup (Wireshark/Npcap)")
-    parser.add_argument("--setup-all", action="store_true", help="Non-interactive full passive stack setup")
+    parser.add_argument("--setup-recommended", action="store_true", help="Non-interactive slim setup (Wireshark/Npcap only)")
+    parser.add_argument("--setup-all", "--dev-extras", dest="setup_all", action="store_true", help="Non-interactive setup including optional dev/ML extras (Streamlit, pytest, sklearn, numpy, lightgbm)")
     parser.add_argument("--setup-minimal", action="store_true", help="Non-interactive minimal demo-only setup")
     parser.add_argument("--dry-run", action="store_true", help="Print child commands without starting them")
     args = parser.parse_args(argv)

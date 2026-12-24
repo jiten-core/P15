@@ -189,11 +189,13 @@ class LiveCaptureStream:
             if self.running:
                 return True
             if not self.tshark_bin:
-                self.error = "tshark not found (install Wireshark)"
+                self.tshark_bin = find_tshark(refresh=True)
+            if not self.tshark_bin:
+                self.error = "tshark not found (install Wireshark + Npcap)"
                 return False
             picked = detect_live_interface(self.tshark_bin)
             if not picked:
-                self.error = "no active network interface detected"
+                self.error = "no active network interface detected (ensure Npcap is installed and enabled)"
                 return False
             self.interface_id, self.interface_name = picked
             self.error = None

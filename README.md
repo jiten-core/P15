@@ -4,7 +4,7 @@
 *"Intelligence out, nothing in."*  
 **Team ThreatZero** · Hack-A-Throne 2027 · Problem Statement **P15** (*AI-Based Detection of Cyber Threats in Unidirectional IP Traffic*)
 
-[![Release](https://img.shields.io/badge/release-v2.10.3-111827?style=flat-square)](https://github.com/jiten-core/P15/releases/tag/v2.10.3)
+[![Release](https://img.shields.io/badge/release-v2.10.4-111827?style=flat-square)](https://github.com/jiten-core/P15/releases/tag/v2.10.4)
 [![Tests](https://img.shields.io/badge/pytest-242%20passed-10b981?style=flat-square)](#verification)
 [![Safety](https://img.shields.io/badge/core%20AST%20scan-46%2F46%20zero--network-10b981?style=flat-square)](docs/CONSTRAINTS.md)
 [![License](https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square)](LICENSE)
@@ -60,12 +60,14 @@ flowchart LR
 ## How to Run (Step-by-Step)
 
 ### Option 1: Fresh Windows PC (Easiest — One `DiodeGuard.exe`)
-1. Download **`DiodeGuard-v2.10.3-windows.zip`** from the [Releases](https://github.com/jiten-core/P15/releases) page and **extract the entire zip** (do not run from inside the zip viewer).
-2. **Double-click `DiodeGuard.exe`** (or `setup_and_run.bat`). On first launch, it automatically sets up the **Full Passive Stack** once:
-   - Python 3.12 + `.venv` + SOC deps + Streamlit/pytest + offline ML extras (`scikit-learn`, `numpy`, `lightgbm`).
-   - **Wireshark/Npcap** (verified via `dumpcap -D` for **`LIVE NETWORK`**).
-   - **Suricata** (`OISF.Suricata` via `winget`) and **Zeek** (if WSL2 is present).
-   - *(Optional CLI flags: `--setup-recommended` or `--setup-minimal`.)*
+1. Download **`DiodeGuard-v2.10.4-windows.zip`** from the [Releases](https://github.com/jiten-core/P15/releases) page and **extract the entire zip** (do not run from inside the zip viewer).
+2. **Double-click `DiodeGuard.exe`** (or `setup_and_run.bat`). On first launch, it automatically sets up **all passive network tools** with **zero ML/dev Python bloat**:
+   - Python 3.12 + `.venv` + **slim SOC runtime** (`requirements-soc.txt`, ~15 MB — no `numpy`/`scikit-learn`/`streamlit`!).
+   - **Wireshark (`dumpcap` / `tshark` + Npcap)** — verified via `dumpcap -D` for **`LIVE NETWORK`**.
+   - **Suricata (`OISF.Suricata`)** via `winget` for cross-sensor `DG+S` consensus.
+   - **Zeek** (auto-installed via `apt` if WSL2 is present; Linux/WSL2 only).
+   - **NetFlow v5/v9 · IPFIX · sFlow v5** — already built in (zero extra install).
+   - *(Optional dev/training extras: pass `--dev-extras` to also install `streamlit`, `pytest`, `scikit-learn`, `numpy`, `lightgbm`.)*
 3. On **every launch after**, `DiodeGuard.exe` skips setup and launches straight into **`LIVE NETWORK`** after verifying `/api/health`, `/`, and `/api/overview` are ready. *(Re-run setup anytime with `DiodeGuard.exe --reset-setup`.)*
 
 > **Note:** Nmap is intentionally never bundled or installed (active probing violates P15). If Wireshark/Npcap is skipped, DiodeGuard still works cleanly in Demo / Upload PCAP / Spool-watch mode.
