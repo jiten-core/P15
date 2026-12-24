@@ -110,29 +110,39 @@ All external tools sit strictly **outside** `diodeguard/` so the detection core 
 
 ---
 
-## SOC Console Walkthrough (Dark & Light Modes)
+## SOC Console Walkthrough (Matched Light & Dark Modes — `LIVE SPOOL`)
 
-### 1. Unified Hybrid Monitor — Quiet Live Wi-Fi vs. Active Lab Alert
-One clean console combines plain-English status (`Your Network Looks Safe Right Now` + **CAN see / NEVER sees** transparency strip) with all 5 expert tabs — no mode switching required.
+Every pair below shows the **exact same `LIVE SPOOL` (`loopback_lab.pcapng`, `407` packets, `ddos` HIGH, `0` payload bytes)** data in both Light and Dark themes.
 
-| LIVE SPOOL (Dark Mode — `loopback_lab.pcapng`, `ddos` HIGH) | Slide-Over Incident Advisory Action Drawer |
+### 1. Unified Hybrid Monitor
+| Light Mode | Dark Mode |
 |---|---|
-| ![Monitor Dark](docs/screenshots/monitor_dark.png) | ![Incident Drawer](docs/screenshots/incident_drawer_dark.png) |
+| ![Monitor Light](docs/screenshots/monitor_light.png) | ![Monitor Dark](docs/screenshots/monitor_dark.png) |
 
-### 2. Alerts & Evidence + Wireshark-Style Traffic Explorer (`0` Payload Bytes)
-Grouped incidents with **Ack / False Pos / Escalate / Mute** + 5s Undo toast, and a metadata-only packet/flow explorer with display-filter syntax checks, quick chips, and **Follow Flow**.
-
-| Alerts & Evidence | Traffic & Captures (`Flows / Packets`, `0` Payloads) |
+### 2. Alerts & Evidence (5 Tabs + Reversible Allowlist)
+| Light Mode | Dark Mode |
 |---|---|
-| ![Alerts Dark](docs/screenshots/alerts_dark.png) | ![Traffic Dark](docs/screenshots/traffic_dark.png) |
+| ![Alerts Light](docs/screenshots/alerts_light.png) | ![Alerts Dark](docs/screenshots/alerts_dark.png) |
 
-### 3. AI / ML Lab + Benchmark & Safety (Light Mode)
-
-| AI / ML Lab (`11,596` Rows, `83.44%` Real) | Benchmark & Safety (Storage & Safety Contract) |
+### 3. Traffic & Captures (`Flows / Packets`, `0` Payload Bytes)
+| Light Mode | Dark Mode |
 |---|---|
-| ![AI ML Lab Light](docs/screenshots/ml_lab_light.png) | ![Benchmark Light](docs/screenshots/benchmark_safety_light.png) |
+| ![Traffic Light](docs/screenshots/traffic_light.png) | ![Traffic Dark](docs/screenshots/traffic_dark.png) |
 
-Full gallery (Dark + Light, `1440×900`): [docs/screenshots/INDEX.md](docs/screenshots/INDEX.md)
+### 4. AI / ML Lab (`11,596` Rows, `83.44%` Real)
+| Light Mode | Dark Mode |
+|---|---|
+| ![AI ML Lab Light](docs/screenshots/ml_lab_light.png) | ![AI ML Lab Dark](docs/screenshots/ml_lab_dark.png) |
+
+### 5. Benchmark & Safety (Storage & Safety Contract)
+| Light Mode | Dark Mode |
+|---|---|
+| ![Benchmark Light](docs/screenshots/benchmark_safety_light.png) | ![Benchmark Dark](docs/screenshots/benchmark_safety_dark.png) |
+
+### 6. Slide-Over Incident Advisory Action Drawer (`ddos` HIGH)
+![Incident Drawer](docs/screenshots/incident_drawer_dark.png)
+
+Full gallery index (`1440×900`): [docs/screenshots/INDEX.md](docs/screenshots/INDEX.md)
 
 ---
 
