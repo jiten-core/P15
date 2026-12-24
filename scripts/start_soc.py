@@ -352,6 +352,25 @@ def run_first_time_setup_wizard(
         dumpcap = _find_binary_tool("dumpcap")
         tshark = _find_binary_tool("tshark")
         live_ok, live_detail = _verify_dumpcap_live(dumpcap)
+        if not live_ok and os.name == "nt" and sys.stdin and sys.stdin.isatty():
+            print("\n" + "-" * 64)
+            print("  One quick 10-second step for LIVE NETWORK on Windows:")
+            print("  Wireshark's free MSI does not include the Npcap driver.")
+            print("  Opening https://npcap.com/#download in your browser...")
+            print("  Install Npcap (click I Agree -> Install), then press Enter here.")
+            print("-" * 64)
+            try:
+                webbrowser.open("https://npcap.com/#download")
+            except Exception:
+                pass
+            try:
+                input("Press Enter after installing Npcap (or Enter to continue in Demo mode)... ")
+            except EOFError:
+                pass
+            _refresh_windows_path()
+            dumpcap = _find_binary_tool("dumpcap")
+            tshark = _find_binary_tool("tshark")
+            live_ok, live_detail = _verify_dumpcap_live(dumpcap)
 
     # 4. Suricata (optional cross-sensor DG+S)
     if install_suricata and not suricata:
