@@ -1,0 +1,21 @@
+{
+  "source_id": "enclave-shard-0",
+  "spool_dir": "var/spool/shard-0",
+  "alerts_path": "var/state/alerts.shard-0.jsonl",
+  "checkpoint_path": "var/state/checkpoint.shard-0.json",
+  "health_path": "var/state/health.shard-0.json",
+  "lock_path": "var/state/worker.shard-0.lock",
+  "log_path": "var/logs/worker.shard-0.log",
+  "detection_profile": "public_high_noise",
+  "suppression_seconds": 120.0,
+  "poll_seconds": 1.0,
+  "max_events": 10000,
+  "max_keys": 8192,
+  "max_fanout": 512,
+  "queue_max_items": 50000,
+  "queue_max_bytes": 67108864,
+  "min_free_disk_bytes": 1073741824,
+  "hash_chain_alerts": true,
+  "advisory_only": true,
+  "no_inline_enforcement": true
+}

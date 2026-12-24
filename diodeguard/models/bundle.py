@@ -75,6 +75,8 @@ CLASS_FEATURE_WHITELIST: dict[str, tuple[str, ...]] = {
         "pair_interarrival_std_s",
         "pair_interarrival_cv",
         "pair_interval_regularity",
+        "pair_interval_autocorr",
+        "pair_gap_mad_ratio",
         "pair_bytes_cv",
         "pair_packets_cv",
         "pair_time_of_day_consistency",

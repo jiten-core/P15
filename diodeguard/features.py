@@ -86,6 +86,41 @@ def _mean_std(values: list[float]) -> tuple[float | None, float | None]:
     return mean, variance ** 0.5
 
 
+def _periodicity_autocorr(gaps: list[float], max_lag: int = 6) -> float | None:
+    """Pure-Python max normalized autocorrelation across lags 1..max_lag.
+    Detects alternating/multi-interval and jittered C2 beacons without numpy/scipy."""
+    n = len(gaps)
+    if n < 4:
+        return None
+    mean = sum(gaps) / n
+    centered = [g - mean for g in gaps]
+    denom = sum(c * c for c in centered)
+    if denom <= 1e-12:
+        # Constant inter-arrival gaps -> perfectly periodic.
+        return 1.0
+    best = 0.0
+    for lag in range(1, min(max_lag, n // 2) + 1):
+        num = sum(centered[i] * centered[i + lag] for i in range(n - lag))
+        val = num / denom
+        if val > best:
+            best = val
+    return round(min(1.0, max(0.0, best)), 4)
+
+
+def _gap_mad_ratio(gaps: list[float]) -> float | None:
+    """Robust median-absolute-deviation / median ratio of inter-arrival gaps."""
+    if len(gaps) < 3:
+        return None
+    s = sorted(gaps)
+    mid = len(s) // 2
+    med = s[mid] if len(s) % 2 else 0.5 * (s[mid - 1] + s[mid])
+    if med <= 1e-9:
+        return 0.0
+    abs_dev = sorted(abs(g - med) for g in s)
+    mad = abs_dev[mid] if len(abs_dev) % 2 else 0.5 * (abs_dev[mid - 1] + abs_dev[mid])
+    return round(mad / med, 4)
+
+
 @dataclass
 class FeatureConfig:
     max_events: int = 5000
@@ -773,6 +808,8 @@ class RollingFeatures:
             None if len(pair_gaps) < 2 or gap_std is None or gap_mean is None
             else (0.0 if gap_mean == 0 else gap_std / abs(gap_mean))
         )
+        pair_autocorr = _periodicity_autocorr(pair_gaps)
+        pair_mad_ratio = _gap_mad_ratio(pair_gaps)
         pair_bytes = [float(v) for v in pair_state["bytes_out"] if v is not None] if pair_state else []
         pair_packets = [float(v) for v in pair_state["packets"] if v is not None] if pair_state else []
         pair_bytes_cv = _cv(pair_bytes)
@@ -1055,6 +1092,8 @@ class RollingFeatures:
             "pair_flow_count": pair_count,
             "pair_interarrival_std_s": round(gap_std, 4) if gap_std is not None else None,
             "pair_interval_regularity": round(max(0.0, 1.0 - pair_cv), 4) if pair_cv is not None else None,
+            "pair_interval_autocorr": pair_autocorr,
+            "pair_gap_mad_ratio": pair_mad_ratio,
             "pair_bytes_cv": round(pair_bytes_cv, 4) if pair_bytes_cv is not None else None,
             "pair_packets_cv": round(pair_packets_cv, 4) if pair_packets_cv is not None else None,
             "pair_time_of_day_consistency": tod_consistency,
