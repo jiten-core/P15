@@ -129,11 +129,32 @@ def _verify_dumpcap_live(dumpcap_path: str | None) -> tuple[bool, str]:
         return False, str(exc)
 
 
+def _wsl_has_distro() -> bool:
+    """Return True ONLY if WSL2 actually has at least one Linux distro installed.
+
+    Never invokes ``wsl -e ...`` when no distro exists (otherwise Windows pops up
+    its interactive 'Press any key to install WSL' prompt!).
+    """
+    if os.name != "nt" or not shutil.which("wsl"):
+        return False
+    try:
+        proc = subprocess.run(
+            ["wsl", "--list", "--quiet"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if proc.returncode != 0:
+            return False
+        raw = (proc.stdout or "").replace("\x00", "")
+        return any(ln.strip() for ln in raw.splitlines())
+    except Exception:
+        return False
+
+
 def _check_zeek_available() -> tuple[bool, str]:
     found = shutil.which("zeek")
     if found:
         return True, found
-    if os.name == "nt" and shutil.which("wsl"):
+    if _wsl_has_distro():
         try:
             proc = subprocess.run(
                 ["wsl", "-e", "which", "zeek"],
@@ -141,10 +162,10 @@ def _check_zeek_available() -> tuple[bool, str]:
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 return True, f"wsl:{proc.stdout.strip()}"
-            return False, "WSL2 available (run: wsl -e sudo apt install -y zeek)"
+            return False, "WSL2 distro present (optional: wsl -e sudo apt install -y zeek)"
         except Exception:
-            return False, "WSL2/Linux only"
-    return False, "Linux/WSL2 only (optional)"
+            return False, "WSL2/Linux only (optional)"
+    return False, "Linux/WSL2 only (not needed on Windows)"
 
 
 def _python_works(exe: str) -> bool:
@@ -316,8 +337,11 @@ def run_first_time_setup_wizard(
         subprocess.run(["npm", "install", "--no-audit", "--no-fund"], cwd=str(root / "web"), check=False)
         subprocess.run(["npm", "run", "build"], cwd=str(root / "web"), check=False)
 
-    # 3. Wireshark + Npcap (for LIVE NETWORK; retry interactively on MSI 1603/Npcap prompt)
+    # 3. Wireshark + Npcap (ensure latest VC++ Redistributable first to prevent MSI 1603!)
     if install_ws and not live_ok:
+        if os.name == "nt":
+            print("\nUpdating Microsoft Visual C++ Redistributable (required by Wireshark 5.x)...")
+            _winget_install("Microsoft.VCRedist.2015+.x64", "Visual C++ Redistributable x64", log_fn=log_fn)
         print("\nNote: During Wireshark setup, keep 'Install Npcap' checked so LIVE NETWORK capture works.")
         _winget_install(
             "WiresharkFoundation.Wireshark",
@@ -334,8 +358,8 @@ def run_first_time_setup_wizard(
         _winget_install("OISF.Suricata", "Suricata IDS (passive eve.json)", log_fn=log_fn)
         suricata = _find_binary_tool("suricata")
 
-    # 5. Zeek (optional, WSL2/Linux only)
-    if install_zeek and not zeek_ok and os.name == "nt" and shutil.which("wsl"):
+    # 5. Zeek (optional, ONLY if a WSL2 Linux distro is ALREADY installed — never triggers WSL popup!)
+    if install_zeek and not zeek_ok and _wsl_has_distro():
         print("\nChecking WSL2 Zeek install (optional)...")
         try:
             subprocess.run(["wsl", "-e", "bash", "-lc", "which zeek || (sudo apt-get update -qq && sudo apt-get install -y zeek)"], check=False)
@@ -419,7 +443,7 @@ def detect_default_interface() -> str:
             if up in low:
                 return idx
     for idx, _friendly, low in entries:
-        if "wi-fi" in low or "ethernet" in low:
+        if any(k in low for k in ("wi-fi", "ethernet", "rndis", "usb", "tether", "cellular", "mobile")):
             return idx
     return entries[0][0] if entries else ""
 
