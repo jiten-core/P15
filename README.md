@@ -59,10 +59,12 @@ flowchart LR
 
 ## Quick Start (3 Commands)
 
-**Windows (PowerShell):**
+**Windows (Fresh PC — One Double-Click):**
 ```powershell
-.\install.ps1 -InstallAll   # Installs Python/Node/Wireshark (via winget if missing), .venv & deps
-.\start_soc.ps1               # Starts loopback API + React SOC at http://127.0.0.1:8000
+# Easiest: unzip the release and double-click setup_and_run.bat (or DiodeGuard.exe)
+# Or from PowerShell:
+.\install.ps1 -InstallAll   # Installs Python/Wireshark (via winget if missing) + slim deps
+.\start_soc.ps1               # Waits until ready, then opens http://127.0.0.1:8000
 ```
 
 **Linux / macOS:**

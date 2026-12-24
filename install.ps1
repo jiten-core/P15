@@ -1,11 +1,14 @@
-param(
+﻿param(
     [switch]$InstallSensors,
     [switch]$InstallAll,
-    [switch]$BuildWeb
+    [switch]$BuildWeb,
+    [switch]$FullDev,
+    [switch]$LaunchAfter
 )
 # DiodeGuard one-command installer (Windows PowerShell)
-# Creates .venv, installs Python dependencies, optionally installs Node.js & Wireshark
-# via winget (-InstallAll), builds web/dist if needed, initializes var/ folders, and runs preflight.
+# Creates .venv, installs slim SOC Python deps (or full dev deps with -FullDev),
+# auto-installs Python/Wireshark/Node (when missing) via winget with live PATH refresh,
+# initializes var/ folders, runs preflight, and optionally launches the SOC (-LaunchAfter).
 $ErrorActionPreference = "Stop"
 
 if ($InstallAll) { $InstallSensors = $true }
@@ -13,30 +16,58 @@ if ($InstallAll) { $InstallSensors = $true }
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
 
+function Refresh-EnvPath {
+    $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    $user = [Environment]::GetEnvironmentVariable("Path", "User")
+    $env:Path = @($machine, $user) -join ";"
+}
+
+function Find-Python {
+    foreach ($cand in @("python", "python3", "py")) {
+        $cmd = Get-Command $cand -ErrorAction SilentlyContinue
+        if ($cmd) {
+            try {
+                $ver = & $cmd.Source -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null
+                if ($LASTEXITCODE -eq 0 -and $ver) {
+                    return $cmd.Source
+                }
+            } catch {}
+        }
+    }
+    return $null
+}
+
 Write-Host "== DiodeGuard One-Click Installer ==" -ForegroundColor Cyan
 
-$Python = Get-Command python -ErrorAction SilentlyContinue
+$Python = Find-Python
 if (-not $Python) {
     $HasWinget = Get-Command winget -ErrorAction SilentlyContinue
     if ($HasWinget -and $InstallAll) {
         Write-Host "Installing Python 3.12 via winget..." -ForegroundColor Cyan
         winget install --id Python.Python.3.12 -e --accept-source-agreements --accept-package-agreements
-        $Python = Get-Command python -ErrorAction SilentlyContinue
+        Refresh-EnvPath
+        $Python = Find-Python
     }
     if (-not $Python) {
-        Write-Error "Python 3.10+ not found on PATH. Install Python (or re-run with -InstallAll if winget is available)."
+        Write-Error "Python 3.10+ not found on PATH. Install Python from https://www.python.org/downloads/ (check 'Add Python to PATH') or re-run with -InstallAll."
         exit 1
     }
 }
-Write-Host "Python: $(python --version)"
+Write-Host "Python: $(& $Python --version) ($Python)" -ForegroundColor Green
 
 if (-not (Test-Path "$Root\.venv\Scripts\python.exe")) {
-    Write-Host "Creating virtual environment (.venv)..."
-    python -m venv "$Root\.venv"
+    Write-Host "Creating virtual environment (.venv)..." -ForegroundColor Cyan
+    & $Python -m venv "$Root\.venv"
 }
 $VenvPy = "$Root\.venv\Scripts\python.exe"
+$ReqFile = if ($FullDev -or (-not (Test-Path "$Root\requirements-soc.txt"))) {
+    "$Root\requirements.txt"
+} else {
+    "$Root\requirements-soc.txt"
+}
+Write-Host "Installing dependencies from $(Split-Path -Leaf $ReqFile)..." -ForegroundColor Cyan
 & $VenvPy -m pip install --upgrade pip -q
-& $VenvPy -m pip install -r "$Root\requirements.txt" -q
+& $VenvPy -m pip install -r $ReqFile -q
 
 foreach ($dir in @("var\spool", "var\state", "var\reports", "var\exports", "var\logs", "var\corpus", "var\uploads")) {
     New-Item -ItemType Directory -Force -Path (Join-Path $Root $dir) | Out-Null
@@ -45,25 +76,27 @@ foreach ($dir in @("var\spool", "var\state", "var\reports", "var\exports", "var\
 # Frontend (web/dist is pre-built in release zips; rebuild only if missing or -BuildWeb)
 $NeedWebBuild = $BuildWeb -or (-not (Test-Path "$Root\web\dist\index.html"))
 $Npm = Get-Command npm -ErrorAction SilentlyContinue
-if (-not $Npm) {
-    Write-Host "  [--] Node.js/npm not found (optional unless rebuilding web/ UI)" -ForegroundColor Yellow
-    $HasWinget = Get-Command winget -ErrorAction SilentlyContinue
-    if ($HasWinget -and ($InstallAll -or $NeedWebBuild)) {
-        Write-Host "  Installing OpenJS.NodeJS.LTS via winget..." -ForegroundColor Cyan
-        winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements
-        $Npm = Get-Command npm -ErrorAction SilentlyContinue
+if ($NeedWebBuild) {
+    if (-not $Npm) {
+        $HasWinget = Get-Command winget -ErrorAction SilentlyContinue
+        if ($HasWinget -and $InstallAll) {
+            Write-Host "  Installing OpenJS.NodeJS.LTS via winget..." -ForegroundColor Cyan
+            winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements
+            Refresh-EnvPath
+            $Npm = Get-Command npm -ErrorAction SilentlyContinue
+        }
     }
-} else {
-    Write-Host "  [OK] Node.js: $(node --version) / npm $(npm --version)" -ForegroundColor Green
-}
-if ($NeedWebBuild -and $Npm -and (Test-Path "$Root\web\package.json")) {
-    Write-Host "Installing frontend dependencies & building web/dist..." -ForegroundColor Cyan
-    Push-Location "$Root\web"
-    try {
-        npm install --no-audit --no-fund
-        npm run build
-    } finally {
-        Pop-Location
+    if ($Npm -and (Test-Path "$Root\web\package.json")) {
+        Write-Host "Installing frontend dependencies & building web/dist..." -ForegroundColor Cyan
+        Push-Location "$Root\web"
+        try {
+            npm install --no-audit --no-fund
+            npm run build
+        } finally {
+            Pop-Location
+        }
+    } elseif (-not (Test-Path "$Root\web\dist\index.html")) {
+        Write-Host "  [!] Node.js not found and web\dist\ is missing — will fall back to Streamlit if installed." -ForegroundColor Yellow
     }
 } elseif (Test-Path "$Root\web\dist\index.html") {
     Write-Host "  [OK] Pre-built React SOC bundle present (web\dist\)" -ForegroundColor Green
@@ -84,7 +117,7 @@ $Dumpcap = & $VenvPy -c "import importlib.util; s=importlib.util.spec_from_file_
 if ($Dumpcap) {
     Write-Host "  [OK] dumpcap: $Dumpcap" -ForegroundColor Green
 } else {
-    Write-Host "  [--] dumpcap (Wireshark) not found" -ForegroundColor Yellow
+    Write-Host "  [--] dumpcap (Wireshark) not found (optional — needed only for live Wi-Fi capture)" -ForegroundColor Yellow
     $HasWinget = Get-Command winget -ErrorAction SilentlyContinue
     if ($HasWinget) {
         $DoInstall = $InstallSensors
@@ -95,9 +128,10 @@ if ($Dumpcap) {
         if ($DoInstall) {
             Write-Host "  Installing WiresharkFoundation.Wireshark via winget..." -ForegroundColor Cyan
             winget install --id WiresharkFoundation.Wireshark -e --accept-source-agreements --accept-package-agreements
+            Refresh-EnvPath
         }
     } else {
-        Write-Host "  Install Wireshark manually from https://www.wireshark.org/ for live capture." -ForegroundColor Yellow
+        Write-Host "  Install Wireshark manually from https://www.wireshark.org/ for live capture (demo/PCAP works without it)." -ForegroundColor Yellow
     }
 }
 
@@ -112,7 +146,13 @@ foreach ($tool in @("zeek", "suricata", "docker")) {
 Write-Host "`nRunning read-only preflight..." -ForegroundColor Cyan
 & $VenvPy "$Root\scripts\preflight.py" --config "$Root\var\runtime_config.json"
 
-Write-Host "`nInstall complete. Start everything with:" -ForegroundColor Green
-Write-Host "  .\start_soc.ps1                          # Primary React + FastAPI Passive SOC (http://127.0.0.1:8000)"
-Write-Host "  .\start_all.bat                          # Auto-detect network + start all local services"
-Write-Host "  .\install.ps1 -InstallAll                # Also auto-install Python/Node.js/Wireshark via winget"
+Write-Host "`nInstall complete." -ForegroundColor Green
+if ($LaunchAfter) {
+    Write-Host "Starting DiodeGuard SOC..." -ForegroundColor Cyan
+    & $VenvPy "$Root\scripts\start_soc.py" --auto-interface --open-browser --port 8000 --health-port 8787
+} else {
+    Write-Host "Start everything with:" -ForegroundColor Green
+    Write-Host "  .\DiodeGuard.exe                         # Double-click launcher (auto-bootstraps if needed)"
+    Write-Host "  .\start_soc.ps1                          # Primary React + FastAPI Passive SOC (http://127.0.0.1:8000)"
+    Write-Host "  .\start_all.bat                          # Auto-detect network + start all local services"
+}

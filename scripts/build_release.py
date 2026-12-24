@@ -22,8 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 INCLUDE_FILES = [
     "README.md",
     "requirements.txt",
+    "requirements-soc.txt",
     "install.ps1",
     "install.sh",
+    "setup_and_run.bat",
     "start_soc.ps1",
     "start_all.bat",
     "stop_all.bat",

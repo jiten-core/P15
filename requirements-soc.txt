@@ -1,0 +1,6 @@
+# Slim runtime dependencies for the primary React + FastAPI Passive SOC.
+# Installs fast (~15 MB) with zero heavy Streamlit/Plotly/PyArrow bloat.
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+pydantic>=2,<3
+python-multipart>=0.0.9,<1
