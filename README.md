@@ -11,7 +11,7 @@
 
 DiodeGuard monitors a **one-way** stream of IP traffic (SPAN/mirror port, hardware data diode, or local replay files) to detect, classify, and score **all 6 required cyber threats** in near real time — with **zero return path**, **zero payload decryption**, and **zero stored payloads**.
 
-![DiodeGuard Unified Hybrid SOC — LIVE SPOOL loopback_lab.pcapng](docs/screenshots/monitor_dark.png)
+![DiodeGuard Passive SOC Console — Live Wi-Fi (Light Mode, 28,945 Packets, 0 False Alerts)](docs/screenshots/monitor_light.png)
 
 ---
 
@@ -115,9 +115,9 @@ All external tools sit strictly **outside** `diodeguard/` so the detection core 
 ### 1. Unified Hybrid Monitor — Quiet Live Wi-Fi vs. Active Lab Alert
 One clean console combines plain-English status (`Your Network Looks Safe Right Now` + **CAN see / NEVER sees** transparency strip) with all 5 expert tabs — no mode switching required.
 
-| Live Wi-Fi (Light Mode — `28,945` pkts, `0` False Alerts) | Slide-Over Incident Advisory Action Drawer (`ddos` HIGH) |
+| LIVE SPOOL (Dark Mode — `loopback_lab.pcapng`, `ddos` HIGH) | Slide-Over Incident Advisory Action Drawer |
 |---|---|
-| ![Monitor Light](docs/screenshots/monitor_light.png) | ![Incident Drawer](docs/screenshots/incident_drawer_dark.png) |
+| ![Monitor Dark](docs/screenshots/monitor_dark.png) | ![Incident Drawer](docs/screenshots/incident_drawer_dark.png) |
 
 ### 2. Alerts & Evidence + Wireshark-Style Traffic Explorer (`0` Payload Bytes)
 Grouped incidents with **Ack / False Pos / Escalate / Mute** + 5s Undo toast, and a metadata-only packet/flow explorer with display-filter syntax checks, quick chips, and **Follow Flow**.
