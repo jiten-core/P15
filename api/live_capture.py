@@ -24,26 +24,45 @@ _TSHARK_CACHE: tuple[float, str | None] | None = None
 _TSHARK_CACHE_TTL_S = 30.0
 
 
+_COMMON_WS_DIRS = (
+    Path(r"C:\Program Files\Wireshark"),
+    Path(r"C:\Program Files (x86)\Wireshark"),
+    Path(r"D:\Wireshark"),
+    Path(r"D:\Program Files\Wireshark"),
+    Path(r"E:\Wireshark"),
+    Path(r"E:\Program Files\Wireshark"),
+)
+
+
+def _find_ws_binary(name: str) -> str | None:
+    import os
+
+    exe = f"{name}.exe" if os.name == "nt" else name
+    found = shutil.which(name) or shutil.which(exe)
+    if found:
+        return found
+    ws_env = os.environ.get("WIRESHARK_DIR")
+    dirs = ([Path(ws_env)] if ws_env else []) + list(_COMMON_WS_DIRS)
+    for directory in dirs:
+        candidate = directory / exe
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
 def find_tshark(*, refresh: bool = False) -> str | None:
     """Locate tshark without repeating PATH filesystem probes on every API tick."""
     global _TSHARK_CACHE
     now = time.monotonic()
+    # Never cache None for the full TTL so newly installed Wireshark is picked up right away.
     if (
         not refresh
         and _TSHARK_CACHE is not None
+        and _TSHARK_CACHE[1] is not None
         and (now - _TSHARK_CACHE[0]) < _TSHARK_CACHE_TTL_S
     ):
         return _TSHARK_CACHE[1]
-    found = shutil.which("tshark")
-    if not found:
-        for candidate in (
-            Path(r"D:\Wireshark\tshark.exe"),
-            Path(r"C:\Program Files\Wireshark\tshark.exe"),
-            Path(r"C:\Program Files (x86)\Wireshark\tshark.exe"),
-        ):
-            if candidate.is_file():
-                found = str(candidate)
-                break
+    found = _find_ws_binary("tshark")
     _TSHARK_CACHE = (now, found)
     return found
 
@@ -67,17 +86,7 @@ def _get_up_adapter_names() -> list[str]:
 
 
 def find_dumpcap() -> str | None:
-    found = shutil.which("dumpcap")
-    if found:
-        return found
-    for candidate in (
-        Path(r"D:\Wireshark\dumpcap.exe"),
-        Path(r"C:\Program Files\Wireshark\dumpcap.exe"),
-        Path(r"C:\Program Files (x86)\Wireshark\dumpcap.exe"),
-    ):
-        if candidate.is_file():
-            return str(candidate)
-    return None
+    return _find_ws_binary("dumpcap")
 
 
 def detect_live_interface(tshark_bin: str) -> tuple[str, str] | None:

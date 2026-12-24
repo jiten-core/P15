@@ -4,7 +4,7 @@
 *"Intelligence out, nothing in."*  
 **Team ThreatZero** · Hack-A-Throne 2027 · Problem Statement **P15** (*AI-Based Detection of Cyber Threats in Unidirectional IP Traffic*)
 
-[![Release](https://img.shields.io/badge/release-v2.10.2-111827?style=flat-square)](https://github.com/jiten-core/P15/releases/tag/v2.10.2)
+[![Release](https://img.shields.io/badge/release-v2.10.3-111827?style=flat-square)](https://github.com/jiten-core/P15/releases/tag/v2.10.3)
 [![Tests](https://img.shields.io/badge/pytest-242%20passed-10b981?style=flat-square)](#verification)
 [![Safety](https://img.shields.io/badge/core%20AST%20scan-46%2F46%20zero--network-10b981?style=flat-square)](docs/CONSTRAINTS.md)
 [![License](https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square)](LICENSE)
@@ -59,16 +59,15 @@ flowchart LR
 
 ## How to Run (Step-by-Step)
 
-### Option 1: Fresh Windows PC (Easiest — From Release Zip)
-1. Download **`DiodeGuard-v2.10.2-windows.zip`** from the [Releases](https://github.com/jiten-core/P15/releases) page and **extract the entire zip** (do not run from inside the zip viewer).
-2. **Double-click `setup_and_run.bat`** (recommended on a brand-new PC) — it automatically:
-   - Installs Python 3.12 via `winget` if missing and refreshes `PATH` live.
-   - Creates `.venv` and installs the slim SOC runtime (`requirements-soc.txt`, ~15 MB).
-   - Creates `var/` runtime folders and offers to install Wireshark for live Wi-Fi capture.
-   - Waits until `http://127.0.0.1:8000` is fully loaded, then opens your browser.
-3. On future launches, just double-click **`DiodeGuard.exe`** or **`start_all.bat`**.
+### Option 1: Fresh Windows PC (Easiest — One `DiodeGuard.exe` Wizard)
+1. Download **`DiodeGuard-v2.10.3-windows.zip`** from the [Releases](https://github.com/jiten-core/P15/releases) page and **extract the entire zip** (do not run from inside the zip viewer).
+2. **Double-click `DiodeGuard.exe`** (or `setup_and_run.bat`). On first launch, the built-in setup wizard lets you pick:
+   - **`[1] Recommended`** — Python 3.12 + slim SOC deps (`requirements-soc.txt`, ~15 MB) + **Wireshark/Npcap** (verified via `dumpcap -D` for **`LIVE NETWORK`**).
+   - **`[2] Full Stack`** — Recommended + **Suricata** (`OISF.Suricata` via `winget`) + **Zeek** (if WSL2 is present) + Streamlit/pytest + ML training extras (`scikit-learn`, `numpy`, `lightgbm`).
+   - **`[3] Fast Minimal`** — Python + slim SOC deps only (Demo / Upload PCAP, no admin prompt).
+3. On **every launch after**, `DiodeGuard.exe` skips setup and launches straight into **`LIVE NETWORK`** after verifying `/api/health`, `/`, and `/api/overview` are ready. *(Re-run setup anytime with `DiodeGuard.exe --reset-setup`.)*
 
-> **No Wireshark yet?** DiodeGuard still opens and works cleanly in **Demo / Upload PCAP / Spool-watch** mode. Install **Wireshark + Npcap** whenever you want live Wi-Fi capture.
+> **Note:** Nmap is intentionally never bundled or installed (active probing violates P15). If Wireshark/Npcap is skipped, DiodeGuard still works cleanly in Demo / Upload PCAP / Spool-watch mode.
 
 ### Option 2: From Source (Windows PowerShell)
 ```powershell

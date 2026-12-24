@@ -1,16 +1,19 @@
 ﻿param(
     [switch]$InstallSensors,
+    [switch]$InstallSuricata,
     [switch]$InstallAll,
+    [switch]$FullStack,
     [switch]$BuildWeb,
     [switch]$FullDev,
     [switch]$LaunchAfter
 )
 # DiodeGuard one-command installer (Windows PowerShell)
-# Creates .venv, installs slim SOC Python deps (or full dev deps with -FullDev),
-# auto-installs Python/Wireshark/Node (when missing) via winget with live PATH refresh,
+# Creates .venv, installs slim SOC Python deps (or full dev deps with -FullDev/-FullStack),
+# auto-installs Python/Wireshark/Suricata/Node (when missing) via winget with live PATH refresh,
 # initializes var/ folders, runs preflight, and optionally launches the SOC (-LaunchAfter).
 $ErrorActionPreference = "Stop"
 
+if ($FullStack) { $InstallAll = $true; $InstallSuricata = $true; $FullDev = $true }
 if ($InstallAll) { $InstallSensors = $true }
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -132,6 +135,15 @@ if ($Dumpcap) {
         }
     } else {
         Write-Host "  Install Wireshark manually from https://www.wireshark.org/ for live capture (demo/PCAP works without it)." -ForegroundColor Yellow
+    }
+}
+
+if ($InstallSuricata) {
+    $SuriExe = & $VenvPy -c "import importlib.util; s=importlib.util.spec_from_file_location('cs','scripts/capture_spool.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.find_suricata() or '')"
+    if (-not $SuriExe -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+        Write-Host "  Installing OISF.Suricata via winget..." -ForegroundColor Cyan
+        winget install --id OISF.Suricata -e --accept-source-agreements --accept-package-agreements
+        Refresh-EnvPath
     }
 }
 

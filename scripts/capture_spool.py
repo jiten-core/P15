@@ -24,11 +24,41 @@ COMMON_WIRESHARK_DIRS = (
     r"D:\Wireshark",
     r"D:\Program Files\Wireshark",
     r"E:\Wireshark",
+    r"E:\Program Files\Wireshark",
     "/usr/bin",
     "/usr/sbin",
     "/usr/local/bin",
     "/opt/homebrew/bin",
 )
+
+COMMON_SURICATA_DIRS = (
+    r"C:\Program Files\Suricata",
+    r"C:\Program Files (x86)\Suricata",
+    r"D:\Suricata",
+    r"D:\Program Files\Suricata",
+    "/usr/bin",
+    "/usr/local/bin",
+)
+
+
+def find_suricata(
+    *,
+    env: dict[str, str] | None = None,
+    search_dirs: tuple[str, ...] = COMMON_SURICATA_DIRS,
+) -> Path | None:
+    """Locate ``suricata`` on PATH or standard install directories."""
+    env_map = env if env is not None else os.environ
+    exe_names = ("suricata.exe", "suricata") if os.name == "nt" else ("suricata", "suricata.exe")
+    for name in exe_names:
+        found = shutil.which(name, path=env_map.get("PATH"))
+        if found:
+            return Path(found)
+    for raw_dir in search_dirs:
+        for name in exe_names:
+            path = Path(raw_dir) / name
+            if path.is_file():
+                return path
+    return None
 
 
 def find_capture_binary(

@@ -1,25 +1,29 @@
 #!/usr/bin/env python3
-"""One-command DiodeGuard SOC launcher (outside ``diodeguard/`` core).
+"""One-command DiodeGuard SOC launcher & first-run setup wizard (outside ``diodeguard/``).
 
-Features for clean-PC reliability:
-  - Auto-bootstraps Python (via winget on Windows) if missing
-  - Auto-creates ``.venv`` and installs slim ``requirements-soc.txt`` if
-    ``fastapi`` / ``uvicorn`` / ``pydantic`` are missing
-  - Starts optional sidecars (``capture_spool``, ``worker``, ``health_server``)
-    and keeps the dashboard alive even if an optional sidecar exits (e.g.
-    Wireshark/Npcap not installed on a fresh machine)
-  - Waits until ``/api/health``, ``/``, and ``/api/overview`` all respond
-    ``200 OK`` (plus a short settle pause) before opening the browser so the
-    UI never opens before it finishes loading
-  - Logs diagnostics to ``var/logs/launcher.log`` and pauses on fatal errors
-    when run as a frozen executable so the window never disappears silently.
+On first run (when ``var/state/.setup_done`` does not exist, or with ``--reset-setup``),
+this launcher offers a single-key setup wizard covering ALL passive DiodeGuard tools:
+  - Python 3.12 (auto-installed via winget if missing)
+  - Slim SOC deps (fastapi, uvicorn, pydantic, python-multipart) in ``.venv``
+  - Wireshark (dumpcap / tshark + Npcap) via winget, verified with ``dumpcap -D``
+  - Suricata (OISF.Suricata 7.0.10) via winget (optional cross-sensor DG+S)
+  - Zeek (Linux/WSL2 only — detects WSL2 and offers apt install)
+  - Node.js LTS (only if ``web/dist/`` is missing)
+  - Optional dev/ML extras (streamlit, plotly, pytest, scikit-learn, numpy, lightgbm)
 
-Press Ctrl+C to shut down all child processes cleanly.
+Nmap is intentionally NEVER installed or bundled (active probing violates P15).
+
+On every subsequent launch, setup is skipped completely and DiodeGuard boots
+straight into LIVE NETWORK (when Wireshark+Npcap is ready) + worker + health + SOC,
+waiting until ``/api/health``, ``/``, and ``/api/overview`` all return 200 OK
+before opening the browser.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
+import json
 import os
 from pathlib import Path
 import secrets
@@ -33,7 +37,6 @@ import webbrowser
 
 
 def resolve_project_root() -> Path:
-    """Resolve the DiodeGuard repo root whether run as Python or frozen .exe."""
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
         for candidate in (exe_dir, exe_dir.parent):
@@ -43,8 +46,10 @@ def resolve_project_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
+ROOT = resolve_project_root()
+
+
 def _refresh_windows_path() -> None:
-    """Reload Machine + User PATH from the Windows registry in-process."""
     if os.name != "nt":
         return
     try:
@@ -68,6 +73,69 @@ def _refresh_windows_path() -> None:
         pass
 
 
+def _load_capture_spool():
+    cs_path = ROOT / "scripts" / "capture_spool.py"
+    if not cs_path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("capture_spool", cs_path)
+    if not spec or not spec.loader:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _find_binary_tool(tool: str) -> str | None:
+    cs = _load_capture_spool()
+    if cs is not None:
+        if tool in ("dumpcap", "tshark"):
+            p = cs.find_capture_binary(tool)
+            return str(p) if p else None
+        if tool == "suricata" and hasattr(cs, "find_suricata"):
+            p = cs.find_suricata()
+            return str(p) if p else None
+    found = shutil.which(tool)
+    return found
+
+
+def _verify_dumpcap_live(dumpcap_path: str | None) -> tuple[bool, str]:
+    """Verify dumpcap -D succeeds and returns at least one non-empty interface."""
+    if not dumpcap_path:
+        return False, "not installed"
+    try:
+        proc = subprocess.run(
+            [dumpcap_path, "-D"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        out = (proc.stdout or "") + (proc.stderr or "")
+        if proc.returncode != 0:
+            return False, f"driver/Npcap check failed (exit {proc.returncode})"
+        lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip() and ln.strip()[0].isdigit()]
+        if not lines:
+            return False, "no capture interfaces visible (install/enable Npcap)"
+        return True, f"{len(lines)} interface(s) ready"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _check_zeek_available() -> tuple[bool, str]:
+    found = shutil.which("zeek")
+    if found:
+        return True, found
+    if os.name == "nt" and shutil.which("wsl"):
+        try:
+            proc = subprocess.run(
+                ["wsl", "-e", "which", "zeek"],
+                capture_output=True, text=True, timeout=6, check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return True, f"wsl:{proc.stdout.strip()}"
+            return False, "WSL2 available (run: wsl -e sudo apt install -y zeek)"
+        except Exception:
+            return False, "WSL2/Linux only"
+    return False, "Linux/WSL2 only (optional)"
+
+
 def _python_works(exe: str) -> bool:
     try:
         proc = subprocess.run(
@@ -79,8 +147,29 @@ def _python_works(exe: str) -> bool:
         return False
 
 
-def resolve_python_executable(root: Path, *, allow_install: bool = False) -> str:
-    """Return a real working Python interpreter path (never frozen DiodeGuard.exe)."""
+def _winget_install(pkg_id: str, label: str, log_fn=None) -> bool:
+    if os.name != "nt" or not shutil.which("winget"):
+        print(f"  [!] winget unavailable; install {label} manually.")
+        return False
+    print(f"\nInstalling {label} ({pkg_id}) via winget...")
+    if log_fn:
+        log_fn(f"winget install {pkg_id}")
+    proc = subprocess.run(
+        [
+            "winget", "install", "--id", pkg_id, "-e",
+            "--accept-source-agreements", "--accept-package-agreements",
+        ],
+        check=False,
+    )
+    _refresh_windows_path()
+    ok = proc.returncode == 0
+    print(f"  [{'OK' if ok else '!'}] {label} install exited with code {proc.returncode}")
+    if log_fn:
+        log_fn(f"winget {pkg_id} exit={proc.returncode}")
+    return ok
+
+
+def resolve_python_executable(root: Path, *, allow_install: bool = False, log_fn=None) -> str:
     if not getattr(sys, "frozen", False):
         return sys.executable
     for candidate in (
@@ -93,16 +182,8 @@ def resolve_python_executable(root: Path, *, allow_install: bool = False) -> str
         found = shutil.which(name)
         if found and _python_works(found):
             return found
-    if allow_install and os.name == "nt" and shutil.which("winget"):
-        print("Python 3.10+ not found. Installing Python 3.12 via winget...")
-        subprocess.run(
-            [
-                "winget", "install", "--id", "Python.Python.3.12", "-e",
-                "--accept-source-agreements", "--accept-package-agreements",
-            ],
-            check=False,
-        )
-        _refresh_windows_path()
+    if allow_install:
+        _winget_install("Python.Python.3.12", "Python 3.12", log_fn=log_fn)
         for name in ("python", "python3", "py"):
             found = shutil.which(name)
             if found and _python_works(found):
@@ -114,68 +195,167 @@ def resolve_python_executable(root: Path, *, allow_install: bool = False) -> str
     )
 
 
-def ensure_soc_dependencies(py: str, root: Path, *, log_fn=None) -> str:
-    """Ensure fastapi, uvicorn, pydantic, and multipart are importable.
-
-    If missing, creates ``.venv`` (when running outside one) and installs the
-    slim ``requirements-soc.txt`` (~15 MB) so a fresh PC works out of the box.
-    """
+def ensure_soc_dependencies(py: str, root: Path, *, full_dev: bool = False, ml_extras: bool = False, log_fn=None) -> str:
     check_cmd = [py, "-c", "import fastapi, uvicorn, pydantic, multipart"]
     proc = subprocess.run(check_cmd, capture_output=True, text=True, timeout=10, check=False)
-    if proc.returncode == 0:
-        return py
-
-    msg = "First-run setup: installing DiodeGuard SOC runtime packages (fastapi, uvicorn, pydantic)..."
-    print(msg)
-    if log_fn:
-        log_fn(msg)
-
     venv_py = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if not venv_py.is_file():
-        print("Creating local virtual environment (.venv)...")
-        mk = subprocess.run([py, "-m", "venv", str(root / ".venv")], cwd=str(root), check=False)
-        if mk.returncode != 0:
-            raise RuntimeError("Failed to create .venv. Check disk space and Python installation.")
-    target_py = str(venv_py) if venv_py.is_file() else py
+    need_core = proc.returncode != 0
 
-    req = root / "requirements-soc.txt"
-    if not req.is_file():
-        req = root / "requirements.txt"
-    if req.is_file():
+    if need_core or full_dev or ml_extras:
+        if not venv_py.is_file():
+            print("Creating local virtual environment (.venv)...")
+            mk = subprocess.run([py, "-m", "venv", str(root / ".venv")], cwd=str(root), check=False)
+            if mk.returncode != 0:
+                raise RuntimeError("Failed to create .venv. Check disk space and Python installation.")
+        target_py = str(venv_py) if venv_py.is_file() else py
         subprocess.run([target_py, "-m", "pip", "install", "--upgrade", "pip", "-q"], check=False)
-        inst = subprocess.run([target_py, "-m", "pip", "install", "-r", str(req)], cwd=str(root), check=False)
-    else:
-        inst = subprocess.run(
-            [target_py, "-m", "pip", "install", "fastapi>=0.115,<1", "uvicorn>=0.30,<1", "pydantic>=2,<3", "python-multipart>=0.0.9,<1"],
-            cwd=str(root), check=False,
-        )
-    if inst.returncode != 0:
-        raise RuntimeError(
-            "Failed to install Python dependencies. Check internet connection or run setup_and_run.bat."
-        )
-    verify = subprocess.run([target_py, "-c", "import fastapi, uvicorn, pydantic"], capture_output=True, timeout=10, check=False)
-    if verify.returncode != 0:
-        raise RuntimeError("Dependencies installed, but importing fastapi/uvicorn failed.")
-    print("First-run dependency setup complete.\n")
+
+        if full_dev and (root / "requirements.txt").is_file():
+            print("Installing full SOC + Streamlit + pytest dependencies (requirements.txt)...")
+            inst = subprocess.run([target_py, "-m", "pip", "install", "-r", str(root / "requirements.txt")], cwd=str(root), check=False)
+            if inst.returncode != 0 and need_core:
+                raise RuntimeError("Failed to install requirements.txt.")
+        elif need_core:
+            print("Installing slim DiodeGuard SOC runtime (fastapi, uvicorn, pydantic)...")
+            req = root / "requirements-soc.txt"
+            if not req.is_file():
+                req = root / "requirements.txt"
+            inst = subprocess.run([target_py, "-m", "pip", "install", "-r", str(req)], cwd=str(root), check=False)
+            if inst.returncode != 0:
+                raise RuntimeError("Failed to install SOC runtime dependencies.")
+
+        if ml_extras:
+            print("Installing optional offline ML training packages (scikit-learn, numpy, lightgbm)...")
+            subprocess.run([target_py, "-m", "pip", "install", "scikit-learn", "numpy", "lightgbm"], cwd=str(root), check=False)
+
+        verify = subprocess.run([target_py, "-c", "import fastapi, uvicorn, pydantic"], capture_output=True, timeout=10, check=False)
+        if verify.returncode != 0:
+            raise RuntimeError("Dependencies installed, but importing fastapi/uvicorn failed.")
+        if log_fn:
+            log_fn(f"Installed Python deps into {target_py} (full_dev={full_dev}, ml_extras={ml_extras})")
+        return target_py
+
+    return py
+
+
+def run_first_time_setup_wizard(
+    py: str,
+    root: Path,
+    *,
+    mode: str | None = None,
+    log_fn=None,
+) -> tuple[str, dict[str, object]]:
+    """Run the unified first-time setup wizard for all passive DiodeGuard tools."""
+    print("\n" + "=" * 64)
+    print("  DiodeGuard First-Time Passive Setup Wizard")
+    print("  (Strictly passive tools only — Nmap is intentionally excluded)")
+    print("=" * 64)
+
+    dumpcap = _find_binary_tool("dumpcap")
+    tshark = _find_binary_tool("tshark")
+    live_ok, live_detail = _verify_dumpcap_live(dumpcap)
+    suricata = _find_binary_tool("suricata")
+    zeek_ok, zeek_detail = _check_zeek_available()
+    has_web_dist = (root / "web" / "dist" / "index.html").is_file()
+
+    print(f"  [{'OK' if py else '--'}] Python runtime:       {py}")
+    print(f"  [{'OK' if live_ok else '--'}] Wireshark / Npcap:    {live_detail if dumpcap else 'not installed'}")
+    print(f"  [{'OK' if suricata else '--'}] Suricata (optional):  {suricata or 'not installed (winget: OISF.Suricata)'}")
+    print(f"  [{'OK' if zeek_ok else '--'}] Zeek (optional):      {zeek_detail}")
+    print(f"  [{'OK' if has_web_dist else '--'}] React UI bundle:      {'pre-built (web/dist)' if has_web_dist else 'missing (needs Node.js)'}")
+    print("-" * 64)
+
+    if mode is None:
+        if sys.stdin and sys.stdin.isatty():
+            print("Choose setup profile (this runs only once — future launches skip straight to LIVE):")
+            print("  [1] Recommended  — Python + SOC deps + Wireshark/Npcap (LIVE NETWORK)")
+            print("  [2] Full Stack   — Recommended + Suricata + Zeek (if WSL2) + Streamlit/pytest + ML extras")
+            print("  [3] Fast Minimal — Python + SOC deps only (Demo / Upload PCAP, no admin UAC)")
+            try:
+                choice = input("\nSelect [1/2/3] (default 1): ").strip() or "1"
+            except EOFError:
+                choice = "1"
+            mode = {"1": "recommended", "2": "all", "3": "minimal"}.get(choice, "recommended")
+        else:
+            mode = "recommended"
+
+    print(f"\nRunning setup profile: {mode.upper()}")
     if log_fn:
-        log_fn(f"Installed SOC deps into {target_py}")
-    return target_py
+        log_fn(f"setup_wizard mode={mode}")
 
+    install_ws = mode in ("recommended", "all")
+    install_suricata = mode == "all"
+    install_zeek = mode == "all"
+    install_dev = mode == "all"
+    install_ml = mode == "all"
 
-ROOT = resolve_project_root()
+    # 1. Core / dev / ML Python dependencies
+    py = ensure_soc_dependencies(py, root, full_dev=install_dev, ml_extras=install_ml, log_fn=log_fn)
+
+    # 2. Node.js (ONLY if web/dist is missing)
+    if not has_web_dist and not shutil.which("npm"):
+        _winget_install("OpenJS.NodeJS.LTS", "Node.js LTS", log_fn=log_fn)
+    if not has_web_dist and shutil.which("npm") and (root / "web" / "package.json").is_file():
+        print("Building web/dist...")
+        subprocess.run(["npm", "install", "--no-audit", "--no-fund"], cwd=str(root / "web"), check=False)
+        subprocess.run(["npm", "run", "build"], cwd=str(root / "web"), check=False)
+
+    # 3. Wireshark + Npcap (for LIVE NETWORK)
+    if install_ws and not live_ok:
+        print("\nNote: During Wireshark setup, keep 'Install Npcap' checked so LIVE NETWORK capture works.")
+        _winget_install("WiresharkFoundation.Wireshark", "Wireshark (dumpcap/tshark + Npcap)", log_fn=log_fn)
+        dumpcap = _find_binary_tool("dumpcap")
+        tshark = _find_binary_tool("tshark")
+        live_ok, live_detail = _verify_dumpcap_live(dumpcap)
+
+    # 4. Suricata (optional cross-sensor DG+S)
+    if install_suricata and not suricata:
+        _winget_install("OISF.Suricata", "Suricata IDS (passive eve.json)", log_fn=log_fn)
+        suricata = _find_binary_tool("suricata")
+
+    # 5. Zeek (optional, WSL2/Linux only)
+    if install_zeek and not zeek_ok and os.name == "nt" and shutil.which("wsl"):
+        print("\nChecking WSL2 Zeek install (optional)...")
+        try:
+            subprocess.run(["wsl", "-e", "bash", "-lc", "which zeek || (sudo apt-get update -qq && sudo apt-get install -y zeek)"], check=False)
+        except Exception:
+            pass
+        zeek_ok, zeek_detail = _check_zeek_available()
+
+    receipt: dict[str, object] = {
+        "completed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "profile": mode,
+        "python": py,
+        "dumpcap": dumpcap,
+        "tshark": tshark,
+        "live_capture_ready": live_ok,
+        "live_capture_detail": live_detail,
+        "suricata": suricata,
+        "zeek_ready": zeek_ok,
+        "zeek_detail": zeek_detail,
+    }
+    marker = root / "var" / "state" / ".setup_done"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+
+    print("\n" + "=" * 64)
+    print("  Setup Summary")
+    print("=" * 64)
+    print(f"  [{'OK' if live_ok else '!!'}] LIVE NETWORK (tshark/Npcap): {live_detail}")
+    print(f"  [{'OK' if suricata else '--'}] Suricata (optional):         {suricata or 'not installed'}")
+    print(f"  [{'OK' if zeek_ok else '--'}] Zeek (optional):             {zeek_detail}")
+    if not live_ok and install_ws:
+        print("  Tip: If you skipped Npcap during Wireshark install, re-run Wireshark setup and check Npcap.")
+    print("  Tip: Re-run this wizard anytime with:  DiodeGuard.exe --reset-setup")
+    print("=" * 64 + "\n")
+    return py, receipt
 
 
 def detect_default_interface() -> str:
-    """Auto-select the currently UP Wi-Fi/Ethernet/RNDIS dumpcap interface."""
     try:
-        import importlib.util
-
-        cs_path = ROOT / "scripts" / "capture_spool.py"
-        spec = importlib.util.spec_from_file_location("capture_spool", cs_path)
-        if not spec or not spec.loader:
+        cs = _load_capture_spool()
+        if cs is None:
             return ""
-        cs = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cs)
         binary = cs.find_capture_binary("dumpcap")
         if not binary:
             return ""
@@ -252,7 +432,6 @@ def _pause_if_frozen(is_frozen: bool) -> None:
 
 
 def _wait_until_dashboard_ready(port: int, ui: str, timeout_s: float = 45.0) -> bool:
-    """Wait until backend API, HTML page, and overview JSON are all ready."""
     urls = (
         [
             f"http://127.0.0.1:{port}/api/health",
@@ -271,13 +450,11 @@ def _wait_until_dashboard_ready(port: int, ui: str, timeout_s: float = 45.0) -> 
                     if not (200 <= resp.status < 400):
                         all_ok = False
                         break
-                    # Read body to ensure server finished sending payload
                     resp.read(2048)
             except Exception:
                 all_ok = False
                 break
         if all_ok:
-            # Give initial live capture / React hydration a short settle window
             time.sleep(1.5)
             return True
         time.sleep(0.5)
@@ -291,12 +468,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--open-browser", action="store_true", help="Open the SOC dashboard in the default browser")
     parser.add_argument("--rotate-seconds", type=int, default=10, help="pcapng rotation period in seconds")
     parser.add_argument("--ring-files", type=int, default=6, help="Number of rotated spool files to retain")
-    parser.add_argument("--port", type=int, default=8000, help="SOC dashboard port (default 8000 for React/FastAPI, 8501 for Streamlit)")
-    parser.add_argument("--ui", default="react", choices=("react", "streamlit"), help="UI backend: react (default FastAPI+React) or streamlit (fallback)")
+    parser.add_argument("--port", type=int, default=8000, help="SOC dashboard port (default 8000 for React/FastAPI)")
+    parser.add_argument("--ui", default="react", choices=("react", "streamlit"), help="UI backend: react (default) or streamlit")
     parser.add_argument("--health-port", type=int, default=8787, help="Loopback health server port")
     parser.add_argument("--no-worker", action="store_true", help="Skip background SpoolCollector worker")
     parser.add_argument("--no-health", action="store_true", help="Skip loopback health server")
-    parser.add_argument("--no-bootstrap", action="store_true", help="Skip automatic dependency installation check")
+    parser.add_argument("--no-bootstrap", action="store_true", help="Skip first-run setup wizard and auto-install")
+    parser.add_argument("--reset-setup", action="store_true", help="Re-run the first-time setup wizard")
+    parser.add_argument("--setup-recommended", action="store_true", help="Non-interactive recommended setup (Wireshark/Npcap)")
+    parser.add_argument("--setup-all", action="store_true", help="Non-interactive full passive stack setup")
+    parser.add_argument("--setup-minimal", action="store_true", help="Non-interactive minimal demo-only setup")
     parser.add_argument("--dry-run", action="store_true", help="Print child commands without starting them")
     args = parser.parse_args(argv)
 
@@ -322,20 +503,35 @@ def main(argv: list[str] | None = None) -> None:
         cfg = ensure_runtime_dirs()
         token_path = ensure_health_token()
 
-    log_path = ROOT / "var" / "logs" / "launcher.log"
+    setup_log = ROOT / "var" / "logs" / "setup.log"
 
     def log(msg: str) -> None:
         if args.dry_run:
             return
         try:
-            with log_path.open("a", encoding="utf-8") as lf:
+            with setup_log.open("a", encoding="utf-8") as lf:
                 lf.write(f"[{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}] {msg}\n")
         except Exception:
             pass
 
+    forced_mode: str | None = None
+    if args.setup_all:
+        forced_mode = "all"
+    elif args.setup_recommended:
+        forced_mode = "recommended"
+    elif args.setup_minimal:
+        forced_mode = "minimal"
+
+    setup_marker = ROOT / "var" / "state" / ".setup_done"
+    need_wizard = (not args.dry_run) and (not args.no_bootstrap) and (
+        args.reset_setup or forced_mode is not None or (is_frozen and not setup_marker.exists())
+    )
+
     try:
-        py = resolve_python_executable(ROOT, allow_install=(not args.dry_run and not args.no_bootstrap and is_frozen))
-        if not args.dry_run and not args.no_bootstrap and args.ui == "react":
+        py = resolve_python_executable(ROOT, allow_install=(not args.dry_run and not args.no_bootstrap and (is_frozen or need_wizard)), log_fn=log)
+        if need_wizard:
+            py, _receipt = run_first_time_setup_wizard(py, ROOT, mode=forced_mode, log_fn=log)
+        elif not args.dry_run and not args.no_bootstrap and args.ui == "react":
             py = ensure_soc_dependencies(py, ROOT, log_fn=log)
     except RuntimeError as exc:
         print(f"\nERROR: {exc}", file=sys.stderr)
@@ -343,18 +539,18 @@ def main(argv: list[str] | None = None) -> None:
         _pause_if_frozen(is_frozen)
         raise SystemExit(2)
 
-    log(f"frozen={is_frozen} root={ROOT} py={py} auto_iface={args.auto_interface} open_browser={args.open_browser}")
+    log(f"launch frozen={is_frozen} root={ROOT} py={py} auto_iface={args.auto_interface} open_browser={args.open_browser}")
 
     chosen_iface = args.live_interface
     if not chosen_iface and args.auto_interface:
         chosen_iface = detect_default_interface()
         if chosen_iface:
-            print(f"Auto-detected capture interface: #{chosen_iface}")
+            print(f"[OK] LIVE NETWORK ready — auto-detected interface #{chosen_iface}")
         else:
-            print("Note: Wireshark/dumpcap not detected or no active Wi-Fi/Ethernet adapter.")
-            print("Running in Demo / PCAP / Spool-watch mode (install Wireshark + Npcap later for live Wi-Fi capture).")
+            print("[--] No live capture interface ready (running in Demo / PCAP / Spool-watch mode).")
+            print("     Run 'DiodeGuard.exe --reset-setup' to install Wireshark + Npcap.")
 
-    commands: list[tuple[str, list[str], bool]] = []  # (name, cmd, required)
+    commands: list[tuple[str, list[str], bool]] = []
     if chosen_iface:
         commands.append((
             "capture_spool",
@@ -444,7 +640,7 @@ def main(argv: list[str] | None = None) -> None:
             except Exception:
                 pass
         else:
-            print(f"Note: server is still warming up — open http://127.0.0.1:{args.port} manually in a few seconds.")
+            print(f"Note: server is still warming up — open http://127.0.0.1:{args.port} manually.")
             log("timeout waiting for dashboard readiness")
 
     while True:
