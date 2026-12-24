@@ -4,7 +4,7 @@
 *"Intelligence out, nothing in."*  
 **Team ThreatZero** · Hack-A-Throne 2027 · Problem Statement **P15** (*AI-Based Detection of Cyber Threats in Unidirectional IP Traffic*)
 
-[![Release](https://img.shields.io/badge/release-v2.10.1-111827?style=flat-square)](https://github.com/jiten-core/P15/releases/tag/v2.10.1)
+[![Release](https://img.shields.io/badge/release-v2.10.2-111827?style=flat-square)](https://github.com/jiten-core/P15/releases/tag/v2.10.2)
 [![Tests](https://img.shields.io/badge/pytest-242%20passed-10b981?style=flat-square)](#verification)
 [![Safety](https://img.shields.io/badge/core%20AST%20scan-46%2F46%20zero--network-10b981?style=flat-square)](docs/CONSTRAINTS.md)
 [![License](https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square)](LICENSE)
@@ -57,26 +57,44 @@ flowchart LR
 
 ---
 
-## Quick Start (3 Commands)
+## How to Run (Step-by-Step)
 
-**Windows (Fresh PC — One Double-Click):**
+### Option 1: Fresh Windows PC (Easiest — From Release Zip)
+1. Download **`DiodeGuard-v2.10.2-windows.zip`** from the [Releases](https://github.com/jiten-core/P15/releases) page and **extract the entire zip** (do not run from inside the zip viewer).
+2. **Double-click `setup_and_run.bat`** (recommended on a brand-new PC) — it automatically:
+   - Installs Python 3.12 via `winget` if missing and refreshes `PATH` live.
+   - Creates `.venv` and installs the slim SOC runtime (`requirements-soc.txt`, ~15 MB).
+   - Creates `var/` runtime folders and offers to install Wireshark for live Wi-Fi capture.
+   - Waits until `http://127.0.0.1:8000` is fully loaded, then opens your browser.
+3. On future launches, just double-click **`DiodeGuard.exe`** or **`start_all.bat`**.
+
+> **No Wireshark yet?** DiodeGuard still opens and works cleanly in **Demo / Upload PCAP / Spool-watch** mode. Install **Wireshark + Npcap** whenever you want live Wi-Fi capture.
+
+### Option 2: From Source (Windows PowerShell)
 ```powershell
-# Easiest: unzip the release and double-click setup_and_run.bat (or DiodeGuard.exe)
-# Or from PowerShell:
-.\install.ps1 -InstallAll   # Installs Python/Wireshark (via winget if missing) + slim deps
+git clone https://github.com/jiten-core/P15.git
+cd P15
+.\install.ps1 -InstallAll   # Auto-installs Python/Wireshark (winget) + slim deps
 .\start_soc.ps1               # Waits until ready, then opens http://127.0.0.1:8000
 ```
 
-**Linux / macOS:**
+### Option 3: Linux / macOS
 ```bash
+git clone https://github.com/jiten-core/P15.git
+cd P15
 ./install.sh
-python3 scripts/start_soc.py
+python3 scripts/start_soc.py --open-browser
 ```
 
-**CLI Demo (No UI Required):**
+### Option 4: CLI Demo Only (No UI Required)
 ```bash
 python -m diodeguard.cli --input data/demo_flows.jsonl --output var/alerts.jsonl
 ```
+
+### Quick Troubleshooting
+- **Browser says "can't be reached":** Wait 5-10 seconds for initial warmup; `DiodeGuard.exe` now polls `/api/health`, `/`, and `/api/overview` (up to `45s`) before opening the browser.
+- **Window shows an error on first launch:** Check `var/logs/launcher.log` for the exact message, or re-run `setup_and_run.bat`.
+- **Want the Streamlit fallback UI instead of React:** Run `.\start_soc.ps1 -Ui streamlit`.
 
 ---
 
@@ -220,12 +238,7 @@ cd web && npm run build                  # 0 TypeScript / Vite errors
 
 ## Team ThreatZero (Hack-A-Throne 2027 — Problem Statement P15)
 
-| Member | Program & Year | Role |
-|---|---|---|
-| **Jiten Sarvaiya** | Diploma IT (1st Year) | Team Leader · Architecture, Pipeline & SOC |
-| **Kushi Rohit** | Diploma IT (1st Year) | Member · Data, Testing & Docs |
-| **Jaynil Sathwara** | Diploma IT (1st Year) | Member · Features & Model Evaluation |
-| **Harsh Prajapati** | Diploma IT (1st Year) | Member · Demo, Labs & Verification |
+Built by **Team ThreatZero** (4 × 1st-year Diploma IT students) for Hack-A-Throne 2027, Problem Statement **P15** (*AI-Based Detection of Cyber Threats in Unidirectional IP Traffic*).
 
 ---
 
