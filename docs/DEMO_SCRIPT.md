@@ -16,12 +16,12 @@ All data stays locally under the repo folder (`var/state/`, `var/spool/`, `var/u
 
 ---
 
-## 3-Minute Golden Path Walkthrough (`v2.7.1` — Stay Under 2:55)
+## 3-Minute Golden Path Walkthrough (`v2.10.0` — Stay Under 2:55)
 
 1. **0:00–0:48 — Problem, Safety Boundary & Live Wi-Fi Proof (`Monitor` tab)**
    - Briefly show the one-way architecture diagram (no probes, no decryption, no inline blocking) and all 6 threat classes.
    - Point out the top bar: active mode (`LIVE NETWORK` / `LIVE SPOOL`), `Live` SSE pill, compact **`Sensors OK`** dropdown pill, single **Time Window** selector, `PASSIVE · NO DECRYPT · READ-ONLY` pill, `⌘K` search, and Dark/Light toggle.
-   - Show the **Profile** dropdown (`balanced_live` / `public_high_noise`), toggle **Public Wi-Fi preset** (show 5s **Undo** toast), and point out **`0` actionable false alarms** on your live Wi-Fi (down from `89` on shared Wi-Fi before mDNS/UDP-53 fixes) backed by **`238 passed`** tests (46/46 zero-network core AST scan in `tests/test_safety.py`).
+   - Show the **unified hybrid `Monitor`** (plain-English `"Your Network Looks Safe Right Now"` status strip + bottom **CAN see / NEVER sees** strip — no mode toggle needed!), **Profile** pills (`Home Wi-Fi` / `Public Wi-Fi` / `Demo`), and point out **`0` actionable false alarms** on live Wi-Fi & mobile hotspot backed by **`241 passed`** tests (46/46 zero-network core AST scan in `tests/test_safety.py`).
 
 2. **0:48–1:30 — Heavy Lab Corpus, Risk Ranking & Slide-Over Drawer**
    - Click **Heavy Lab Corpus** (`standard` profile) → show the borderless 4-KPI strip, 1-line clickable MITRE strip, monochrome traffic curve + bottom alert histogram (zero confetti), **Protocol Mix** donut, and **Alerts by Class** horizontal bar.
@@ -32,9 +32,9 @@ All data stays locally under the repo folder (`var/state/`, `var/spool/`, `var/u
    - Click **`Follow Flow`** to jump into **Traffic & Captures**: full-width table, `Flows ↔ Packets` toggle, quick chips (`quic`), invalid filter syntax border, collapsible **Trend Charts**, slide-over **Conversations** and **Metadata Inspector** (`0 payload bytes`).
 
 4. **2:05–2:55 — AI / ML Lab, Benchmark & Close**
-   - Open **AI / ML Lab**: show **`models_bundle/`** (`9,720` rows, **`80.25%` real**, Macro F1 **`0.9235`**, `production_accuracy_claim: false`), Two-Stage Cascade telemetry, **DGA GBDT** (25 families, `0.0` sklearn parity), and click **`Score Current Capture`**.
-   - Open **Benchmark & Safety**: show **MAWI 2025 `925.58 Mbps` represented** (`p95 = 4.40 ms`), Safety Contract pills, and **Local Storage Paths** under `D:\P15`.
-   - End on *"DiodeGuard `v2.7.1` — intelligence out, nothing in."*
+   - Open **AI / ML Lab**: show **`models_bundle/`** (`11,596` rows, **`83.44%` real**, Macro F1 **`0.9012`**, **`0.00%` FPR** on real Wi-Fi & unseen MAWI-2025, `production_accuracy_claim: false`), Two-Stage Cascade telemetry, **DGA GBDT** (25 families, `0.0` sklearn parity), and click **`Score Current Capture`**.
+   - Open **Benchmark & Safety**: show **`~5,025 ev/s` JSONL** (`p95 = 0.41 ms`), **`325.35 pkt/s` raw Python PCAP** (on a `1.063s` slice of a `~926 Mbps` MAWI 2025 ISP link), Safety Contract pills, and **Local Storage Paths** under `D:\P15`.
+   - End on *"DiodeGuard `v2.10.0` — intelligence out, nothing in."*
 
 ---
 

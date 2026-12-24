@@ -1,8 +1,8 @@
-# HACK-A-THRONE 2027 — Screening Round Submission Kit (DiodeGuard `v2.7.1`)
+# HACK-A-THRONE 2027 — Screening Round Submission Kit (DiodeGuard `v2.10.0`)
 
 **Problem Statement:** *AI-Based Detection of Cyber Threats in Unidirectional IP Traffic*  
-**Project:** **DiodeGuard (`v2.7.1`)** — *"Intelligence out, nothing in."*  
-**Repository & Release:** `https://github.com/jiten-core/P15` · https://github.com/jiten-core/P15/releases/tag/v2.7.1
+**Project:** **DiodeGuard (`v2.10.0`)** — *"Intelligence out, nothing in."*  
+**Repository & Release:** `https://github.com/jiten-core/P15` · https://github.com/jiten-core/P15/releases/tag/v2.10.0
 
 > **Honesty notice:** Every metric below is reproduced locally in this repository (`production_accuracy_claim: false`). Never claim target-enclave production accuracy on public or lab datasets.
 
@@ -14,7 +14,7 @@
 - [ ] **Official PPT template (DO NOT upload the custom 12-slide pitch PDF):** Downloaded from Hack-a-Throne 2027 form — **do not delete or rearrange required slides**.
 - [ ] **Presentation export:** **PDF only, ≤ 10 MB**.
 - [ ] **Demo video:** **≤ 3:00 min** (aim for **`2:50–2:55`**), 1080p, clear audio, **≤ 10 GB**.
-- [ ] **Exact match:** Problem statement name, `v2.7.1` metrics, and 6 threat classes match across Form, PDF, Video, and GitHub.
+- [ ] **Exact match:** Problem statement name, `v2.10.0` metrics, and 6 threat classes match across Form, PDF, Video, and GitHub.
 - [ ] **GitHub repo:** Public (`https://github.com/jiten-core/P15`).
 - [ ] **Payment proof:** ₹500 refundable screenshot (PDF/image, ≤ 10 MB). Pay **once**. Team leader joins WhatsApp after submit.
 
@@ -25,7 +25,7 @@
 > Paste each block into the **matching required slide** of the official Hack-a-Throne 2027 template. Keep bullets concise — pair with the Mermaid diagrams in Section 3 and 1–2 real screenshots of `http://127.0.0.1:8000`.
 
 ### Slide 1 — Title / Team / Problem Statement
-- **Title:** **DiodeGuard (`v2.7.1`)**
+- **Title:** **DiodeGuard (`v2.10.0`)**
 - **Subtitle:** *AI-Based Detection of Cyber Threats in Unidirectional IP Traffic*
 - **Tagline:** *"Intelligence out, nothing in."*
 - **Key Strip:** `Passive · Read-Only · Metadata-Only · No Decryption · Zero Return Path · Streaming`
@@ -44,7 +44,7 @@
 
 *Visual:* Paste **Diagram A (One-Way Data Diode Boundary)** from Section 3.
 
-### Slide 3 — Proposed Solution: DiodeGuard `v2.7.1`
+### Slide 3 — Proposed Solution: DiodeGuard `v2.10.0`
 **Headline:** *Six streaming threat detectors + hybrid ML + calm, ranked incidents — strictly one-way.*
 
 - **Detects all 6 required threats (a–f) in near real time:**
@@ -59,13 +59,13 @@
 ### Slide 4 — Technical Architecture & Innovation
 **Headline:** *AST-enforced zero-socket core + Two-Stage Hybrid AI + 3 Deployment Profiles.*
 
-- **Two-Stage Hybrid Engine:** Stage 1 deterministic math + offline intel (`tranco_ngram.json`, `ja3_blocklist.json`) bypasses ML on clear hits; Stage 2 runs **zero-dependency pure-Python ML** (`models_bundle/`, `dga_gbdt.json` `0.0` sklearn parity).
+- **Two-Stage Hybrid Engine:** Stage 1 deterministic math + offline intel (`tranco_ngram.json`, `ja3_blocklist.json`) bypasses ML on clear hits; Stage 2 runs **zero-dependency pure-Python ML** (`models_bundle/`, domain-invariant per-class features, `dga_gbdt.json` `0.0` sklearn parity).
 - **3 Real-World Detection Profiles:**
   - `standard` — synthetic fixtures & golden regressions.
-  - `balanced_live` — home Wi-Fi / mobile hotspot.
+  - `balanced_live` — home Wi-Fi / mobile hotspot (ignores HTTPS replies `443→ephemeral`, DNS-53 CDN lookups, IPv6 NDP).
   - `public_high_noise` — busy campus/airport/govt Wi-Fi (+ reversible **Public Wi-Fi Infrastructure Allowlist** preset).
 - **Multi-Sensor Passive Ingest:** `PCAP/pcapng` (incl. Windows `DLT_NULL`), `NetFlow v5/v9`, `IPFIX`, `sFlow v5`, `Zeek`, and **Suricata `eve.json`** → cross-sensor consensus (`DG` / `DG+S` / `DG+Z+S`).
-- **Airy React + FastAPI Loopback SOC (`127.0.0.1:8000`):** SSE live stream, monochrome curve + alert histogram (zero confetti), 5 incident tabs (`Actionable · Baseline · Muted · Escalated · All`), Wireshark-grade Explorer (`Flows ↔ Packets`, `Follow Flow`, `0` payloads), slide-over drawers, Undo toast.
+- **Unified Hybrid React + FastAPI Loopback SOC (`127.0.0.1:8000`):** One clean console combining plain-English status strip + **CAN see / NEVER sees** strip with all 5 expert tabs, SSE live stream, `tshark` auto-restart, monochrome curve + alert histogram (zero confetti), Wireshark-grade Explorer (`Flows ↔ Packets`, `Follow Flow`, `0` payloads), slide-over drawers, and Undo toast.
 
 *Visual:* Paste **Diagram B (Two-Stage Streaming Pipeline)** from Section 3.
 
@@ -74,24 +74,24 @@
 
 | Metric / Proof | Measured Result | Source |
 |---|---|---|
-| **Shipped ML Bundle (`models_bundle/`)** | **9,720 rows (80.25% real:** 4,600 IoT-23 + 1,600 CTU-13 S10 + 1,600 real DGA + 1,920 wire PCAP) · **122 features** · **Macro F1 `0.9235`** · **PR-AUC `0.9684`** · **FPR `0.0049`** | Chronological 70/30 split (`production_accuracy_claim: false`) |
+| **Shipped ML Bundle (`models_bundle/`)** | **11,596 rows (83.44% real:** 4,600 IoT-23 + 1,600 CTU-13 S10 + 1,600 real DGA + 1,200 MAWI-2025 benign + 676 live Wi-Fi benign + 1,920 wire PCAP) · **Domain-invariant per-class features** · **Macro F1 `0.9012`** · **FPR `0.0046`** | Chronological 70/30 split (`production_accuracy_claim: false`) |
 | **Pure-JSON DGA GBDT (`202 KB`)** | Seen (21 fam) **F1 `0.846`** · Unseen LOFO (4 fam) **F1 `0.534`** · **`FPR ≤ 1%`** · **`0.0`** sklearn parity | `models_bundle/dga_gbdt.json` |
-| **Sustained Throughput (JSONL)** | **~5,025 ev/s** · **`p95 = 0.41 ms`** · `867 KB` RAM (peak soak `7.3 MB`) | `data/demo_flows.jsonl` (156× repeat) |
-| **Real ISP Backbone (MAWI 2025)** | **147,778 pkts** · **`325.35 pkt/s`** raw PCAP (**`925.58 Mbps` represented**) · **`p95 = 4.40 ms`** · `56.8 MB` RAM | `var/reports/mawi_bench.json` |
-| **Live Noise Reduction** | Shared live Wi-Fi: **`89 → 0` actionable** (`2` muted) · `live_wifi.pcapng`: **`0`** · `heavy_labeled.pcap`: **`170 → 85 (-50%) → 33 (-80.6%)`** · `mawi_2025` (10k): **`10 → 5 (-50%)`** | Live `tshark` & PCAP benchmark |
-| **Automated Safety & Test Suite** | **`238/238` pytest passed** (46/46 zero-network core AST scan `test_safety.py`, golden `test_schema.py`, live triage filtering, benign hotspot/public-Wi-Fi & 6/6 positive attack tests) · **`npm run build` exit 0** | CI + local Windows 11 run |
+| **Pipeline Throughput (JSONL)** | **~5,025 ev/s** sustained pre-parsed JSONL · **`p95 = 0.41 ms`** · `867 KB` RAM (peak soak `7.3 MB`) | `data/demo_flows.jsonl` (156× repeat) |
+| **Raw Python PCAP Replay (MAWI 2025)** | **147,778 pkts** · **`325.35 pkt/s`** single-core replay · **`p95 = 4.40 ms`** · `56.8 MB` RAM *(tested on a `1.063s` slice of a `~926 Mbps` original ISP link)* | `var/reports/mawi_bench.json` |
+| **Real-World False Positives** | **`live_wifi.pcapng`: `0/676 (0.00% FPR)`** · **Unseen `MAWI-2025` (`2000..3000`): `0/1,000 (0.00% FPR)`** · Shared live Wi-Fi: **`89 → 0` actionable** · `heavy_labeled.pcap`: **`170 → 85 → 33`** | Live `tshark` & unseen PCAP checks |
+| **Automated Safety & Test Suite** | **`241/241` pytest passed** (46/46 zero-network core AST scan `test_safety.py`, golden `test_schema.py`, live triage filtering, mobile-hotspot FP guards, 6/6 positive attack tests) · **`npm run build` exit 0** | CI + local Windows 11 run |
 
 ### Slide 6 (Optional — Team's Choice) — One-Command Launch, Safe Lab & Honest Roadmap
 **Headline:** *Runs today with one click — and we are transparent about what comes next.*
 
-- **Shipped & downloadable (`v2.7.1`):** `.\install.ps1` → `.\start_soc.ps1` / `start_all.bat` / standalone **`DiodeGuard.exe`** (all data strictly local in `var/`).
+- **Shipped & downloadable (`v2.10.0`):** `.\install.ps1 -InstallAll` → `.\start_soc.ps1` / `start_all.bat` (auto-installs Python/Node/Wireshark via `winget`; all data strictly local in `var/`).
 - **Safe 3-Tier Testing Lab (never attacks external networks):**
   1. **Tier 1:** 12,000-packet `heavy_labeled.pcap` + Suricata `eve.json` (`DG+S` consensus).
   2. **Tier 2:** Windows `127.0.0.1` loopback live capture (`DLT_NULL`, `291` pkts → `ddos`/`c2`/`recon`).
   3. **Tier 3:** Isolated no-internet WSL2 netns topology (`10.99.0.0/24`).
 - **Known Limitations & Next Steps (Honest Engineering):**
-  - Replace remaining **`19.75%` synthetic rows** (`encrypted_session_anomaly`, `data_exfiltration`) with real labeled TLS 1.3/QUIC malware & enterprise exfil PCAPs (then evaluate optional 1D-CNN).
-  - Add upstream Zeek/Suricata or horizontal sharding for sustained **1 Gbps+** links (single-core Python PCAP parses `~325 pkt/s` raw).
+  - Replace remaining **`16.56%` synthetic rows** (`encrypted_session_anomaly`, `data_exfiltration`) with real labeled TLS 1.3/QUIC malware & enterprise exfil PCAPs (then evaluate optional 1D-CNN).
+  - Add upstream Zeek/Suricata or horizontal sharding for sustained **1 Gbps+** links (documented in `docs/HIGH_SPEED_INGEST.md` + `docs/runtime_config.sharded.example.json`).
   - No built-in auth/RBAC because the console is strictly loopback-only (`127.0.0.1`).
 
 ---
@@ -132,7 +132,7 @@ flowchart TD
   FEAT["Bounded Event-Time Windows + Sketches\nTTL · LinearCountingSketch · Welford Baseline"]
   PROF["Detection Profile Gate\nstandard | balanced_live | public_high_noise"]
   S1["Stage 1: Math + Offline Intel\n6 Detectors · Tranco 100k · 97 abuse.ch JA3"]
-  S2["Stage 2: Pure-Python ML (Advisory)\n9,720-Row Bundle · DGA GBDT · IForest"]
+  S2["Stage 2: Pure-Python ML (Advisory)\n11,596-Row Bundle (83.44% Real) · DGA GBDT · IForest"]
   CORR["Cross-Sensor Correlator (DG+Z+S)\n+ Risk Ranking + Audited Allowlist"]
   SINK["JSONLAlertSink (SHA-256 prev_hash)\n+ Offline nftables/iptables/Suricata/WinFW"]
   SOC["React + FastAPI SOC (127.0.0.1:8000)\nActionable · Baseline · Muted · Escalated · All"]
@@ -155,11 +155,11 @@ flowchart TD
 | Time | Screen / Click | Voiceover Cue |
 |---|---|---|
 | `0:00–0:20` | **Slide 1 + Diagram A** | "Hi, we're *[Team]*, presenting **DiodeGuard** for *AI-Based Detection of Cyber Threats in Unidirectional IP Traffic*. Behind a hardware data diode, you have **one direction only** — no probes, no handshakes, no TLS decryption, no auto-blocking." |
-| `0:20–0:45` | **Diagram B** (quick flash of 6 threats + `v2.7.1`) | "DiodeGuard enforces that strictly: our core package is pure Python with **zero sockets, zero subprocesses, and zero stored payloads**, verified by AST tests in **238 passing pytest checks** (46/46 core files clean). It detects all 6 required threats using a Two-Stage Hybrid engine across 3 real-world profiles." |
-| `0:45–1:20` | **Monitor tab (`Live Network`, `balanced_live`)** | "Here is the live React + FastAPI console on `127.0.0.1:8000`, streaming metadata from our own Wi-Fi right now — zero payloads, compact **Sensors OK** dropdown, **Live** SSE pill. Before our noise-reduction fixes, shared campus Wi-Fi triggered 89 noisy alerts from mDNS and DNS replies; with `balanced_live` and the reversible **Public Wi-Fi preset**, it drops to **0 actionable false alarms**." *(Toggle preset briefly → Undo toast)* |
-| `1:20–2:00` | **Switch source → `Heavy Lab Corpus` (`standard`) → Click incident row** | "Now let's load our 12,000-packet **Heavy Lab Corpus** correlated with Suricata `eve.json`. You get a borderless KPI strip, clickable MITRE counts, a pure monochrome rate curve with bottom alert bars — zero confetti — plus **Protocol Mix** and **Alerts by Class**. Clicking any ranked incident opens this slide-over drawer with `risk_score`, `triggered_rule`, plain-English **Why/Next**, `METADATA ONLY`, **Ack**, **False Pos** with a 5-second **Undo** toast, and **advisory-only** offline `nftables`/`iptables`/`Suricata`/`WinFW` packs (`executed: false`)." |
+| `0:20–0:45` | **Diagram B** (quick flash of 6 threats + `v2.10.0`) | "DiodeGuard enforces that strictly: our core package is pure Python with **zero sockets, zero subprocesses, and zero stored payloads**, verified by AST tests in **241 passing pytest checks** (46/46 core files clean). It detects all 6 required threats using a Two-Stage Hybrid engine across 3 real-world profiles." |
+| `0:45–1:20` | **Unified Hybrid `Monitor` tab (`Live Network`, `balanced_live`)** | "Here is the live React + FastAPI console on `127.0.0.1:8000`, streaming metadata from our own Wi-Fi right now — plain-English status strip, **CAN see / NEVER sees**, **Live** SSE pill, zero payloads. With `balanced_live` and mobile-hotspot fixes, real Wi-Fi & unseen MAWI-2025 stay at **0.00% false-positive rate**." |
+| `1:20–2:00` | **Switch source → `Full 6-Class Demo` (`standard`) → Click incident row** | "Now let's load our **Full 6-Class Demo**. You get a borderless KPI strip, clickable MITRE counts, a pure monochrome rate curve with bottom alert bars — zero confetti — plus **Protocol Mix** and **Alerts by Class**. Clicking any ranked incident opens this slide-over drawer with `risk_score`, `triggered_rule`, plain-English **Why/Next**, `METADATA ONLY`, **Ack**, **False Pos** with a 5-second **Undo** toast, and **advisory-only** offline `nftables`/`iptables`/`Suricata`/`WinFW` packs (`executed: false`)." |
 | `2:00–2:25` | **Alerts & Evidence → `Follow Flow` → Traffic & Captures** | "**Alerts & Evidence** separates `Actionable`, `Baseline`, `Muted`, `Escalated`, and `All`, with a **Visibility** legend proving what's never stored. Clicking **Follow Flow** jumps straight into our Wireshark-grade explorer — `Flows ↔ Packets`, `quic` filter chip, syntax validation, packet-size shape, and **0 payload bytes**." |
-| `2:25–2:55` | **AI / ML Lab → Benchmark & Safety → Close** | "In **AI / ML Lab**, our shipped `models_bundle/` uses **9,720 rows (80.25% real IoT-23, CTU-13, and 25-family DGA)**, Macro F1 **0.9235**, `0.0`-parity pure-JSON GBDT, and explicitly flags `production_accuracy_claim: false`. **Benchmark & Safety** shows **925.58 Mbps represented** on real **MAWI 2025** ISP traffic (`p95 = 4.40 ms`), all local storage paths, and our SHA-256 chain. **DiodeGuard `v2.7.1` — intelligence out, nothing in.** Thanks!" |
+| `2:25–2:55` | **AI / ML Lab → Benchmark & Safety → Close** | "In **AI / ML Lab**, our shipped `models_bundle/` uses **11,596 rows (83.44% real — IoT-23, CTU-13, 25-family DGA, MAWI-2025 & live Wi-Fi benign)**, Macro F1 **0.9012**, **0.00% FPR** on real Wi-Fi & unseen MAWI-2025, and explicitly flags `production_accuracy_claim: false`. **Benchmark & Safety** shows **`~5,025 ev/s` JSONL** (`p95 = 0.41 ms`) and **`325.35 pkt/s` raw Python PCAP** (on a `~926 Mbps` MAWI 2025 trace), plus our sharded 1 Gbps+ guide. **DiodeGuard `v2.10.0` — intelligence out, nothing in.** Thanks!" |
 
 ---
 
@@ -176,6 +176,6 @@ flowchart TD
 5. **"Why don't you auto-block attackers?"**  
    Because the problem statement explicitly forbids return paths behind a data diode. Instead we generate deduplicated, reviewable offline `nftables`/`iptables`/`Suricata`/`WinFW` rule packs tagged `advisory_only: true, executed: false`.
 6. **"Are those production accuracy numbers?"**  
-   No — every report sets `production_accuracy_claim: false`. Metrics come from leak-free chronological 70/30 splits (`80.25%` real data). Retraining on labeled target-enclave traffic is required for production claims.
+   No — every report sets `production_accuracy_claim: false`. Metrics come from leak-free chronological 70/30 splits (**`83.44%` real data**, **`0.00%` FPR** on real Wi-Fi & unseen MAWI-2025). Retraining on labeled target-enclave traffic is required for production claims.
 7. **"Can it run at 10 Gbps?"**  
-   Single-core pure-Python raw PCAP parses **`~325 pkt/s`** (`925.58 Mbps` represented on MAWI 2025, `p95 = 4.40 ms`), and repeated JSONL hits **`~5,025 ev/s`**. For sustained 1 Gbps+ links, we state honestly that you place Zeek/Suricata or sharded workers upstream.
+   Single-core pure-Python raw PCAP parses **`~325 pkt/s`** (`p95 = 4.40 ms` on a `1.063s` slice of a `~926 Mbps` MAWI 2025 trace), and pre-parsed JSONL hits **`~5,025 ev/s`**. For sustained 1 Gbps+ links, we ship `docs/HIGH_SPEED_INGEST.md` and `docs/runtime_config.sharded.example.json` (upstream Zeek/Suricata + N sharded workers).

@@ -63,7 +63,7 @@ All models run **pure-Python inference** (`diodeguard/models/inference.py`) on p
 
 | Bundle Path | Dataset & Size | Split Strategy | Validation Highlights (`production_accuracy_claim: false`) |
 |---|---|---|---|
-| `models_bundle/` | **Current default shipped bundle** (`9,720` rows: `4,600` IoT-23 + `1,600` CTU-13 S10 + `1,600` real DGA + `1,920` heavy wire PCAP, `122` features) | Per-source 70/30 chronological | **Macro F1 `0.9235`**, PR-AUC **`0.9684`**, Precision **`0.9305`**, Recall **`0.9169`**, FPR **`0.0049`** (see Section 1) |
+| `models_bundle/` | **Current default shipped bundle (`v2.8.1`–`v2.10.0`)** (`11,596` rows, **`83.44%` real**: `4,600` IoT-23 + `1,600` CTU-13 S10 + `1,600` real DGA + `1,200` MAWI-2025 benign + `676` live Wi-Fi benign + `1,920` heavy wire PCAP; domain-invariant per-class features) | Per-source 70/30 chronological | **Macro F1 `0.9012`**, PR-AUC **`0.8810`**, Precision **`0.9244`**, Recall **`0.8810`**, FPR **`0.0046`** · **`0.00%` FPR** on `live_wifi.pcapng` & unseen `MAWI-2025` (`2000..3000`) |
 | `var/corpus/models_bundle_heavy/` | 12,000-packet 2-wave wire-format corpus (121 features, 3,600 held-out) | 70/30 time-ordered | All 6 classes `logistic` · **Macro F1 `0.926`**, Precision **`1.000`**, Recall **`0.875`**, PR-AUC **`0.891`**, **FPR `0.000`** |
 | `var/datasets/models_bundle_iot23/` | **Real Stratosphere IoT-23 Scenario 34-1 (Mirai Botnet)** (23,145 real flows, 119 features, 6,944 held-out) | 70/30 time-ordered | **`ddos` (exported `isolation_forest`):** **F1 `0.9937`** (P `0.9879`, R `0.9996`, PR-AUC `0.99997`, FPR `0.0237`)<br>**`c2_beaconing` (`logistic`):** **F1 `0.9674`** (P `0.9380`, R `0.9986`, PR-AUC `0.8716`, FPR `0.0305`) |
 
