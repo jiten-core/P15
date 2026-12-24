@@ -195,6 +195,186 @@ export function MLTab() {
           </div>
         )}
       </div>
+
+      <LLMCopilotSettingsCard />
+    </div>
+  )
+}
+
+function LLMCopilotSettingsCard() {
+  const [enabled, setEnabled] = useState(false)
+  const [provider, setProvider] = useState('ollama')
+  const [baseUrl, setBaseUrl] = useState('http://127.0.0.1:11434/v1/chat/completions')
+  const [model, setModel] = useState('llama3.2')
+  const [apiKey, setApiKey] = useState('')
+  const [keyPreview, setKeyPreview] = useState('')
+  const [presets, setPresets] = useState<Record<string, { label: string; base_url: string; model: string }>>({})
+  const [status, setStatus] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    api.getLLMConfig().then((cfg) => {
+      setEnabled(cfg.enabled)
+      setProvider(cfg.provider)
+      setBaseUrl(cfg.base_url)
+      setModel(cfg.model)
+      setKeyPreview(cfg.api_key_set ? cfg.api_key_preview || 'saved' : '')
+      setPresets(cfg.presets || {})
+    }).catch(() => {})
+  }, [])
+
+  const onProviderChange = (next: string) => {
+    setProvider(next)
+    const p = presets[next]
+    if (p && p.base_url) setBaseUrl(p.base_url)
+    if (p && p.model) setModel(p.model)
+  }
+
+  const onSave = async () => {
+    setBusy(true)
+    setStatus(null)
+    try {
+      const res = await api.saveLLMConfig({
+        enabled,
+        provider,
+        base_url: baseUrl,
+        model,
+        ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+      })
+      setKeyPreview(res.api_key_set ? res.api_key_preview || 'saved' : '')
+      setApiKey('')
+      setStatus('Saved locally to var/state/llm_config.json (gitignored, advisory-only).')
+    } catch (err) {
+      setStatus(`Error: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onTest = async () => {
+    setBusy(true)
+    setStatus(null)
+    try {
+      await api.saveLLMConfig({
+        enabled,
+        provider,
+        base_url: baseUrl,
+        model,
+        ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+      })
+      const res = await api.testLLMConnection()
+      setApiKey('')
+      setStatus(`Connected (${res.model}): ${res.reply}`)
+    } catch (err) {
+      setStatus(`Test failed: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onClear = async () => {
+    setBusy(true)
+    try {
+      await api.deleteLLMConfig()
+      setEnabled(false)
+      setApiKey('')
+      setKeyPreview('')
+      setStatus('Cleared saved LLM config & API key.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="dg-card p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-[13px] font-semibold">Optional Advisory LLM Copilot (Outside Core)</div>
+          <div className="text-[11px]" style={{ color: 'var(--text-3)' }}>
+            Supports local models (Ollama, LM Studio) or any OpenAI-compatible API key. Strictly advisory — never replaces Stage 1/2 detection, never sends payloads, and lives outside <code>diodeguard/</code>.
+          </div>
+        </div>
+        <label className="inline-flex items-center gap-2 text-[11.5px] cursor-pointer">
+          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+          <span>{enabled ? 'Enabled' : 'Disabled'}</span>
+        </label>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[11.5px]">
+        <label className="space-y-1">
+          <span className="text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>Provider</span>
+          <select
+            value={provider}
+            onChange={(e) => onProviderChange(e.target.value)}
+            className="dg-btn w-full px-2.5 py-1.5 text-[11.5px] outline-none"
+          >
+            {Object.entries(presets).length > 0
+              ? Object.entries(presets).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)
+              : (
+                <>
+                  <option value="ollama">Ollama (Local)</option>
+                  <option value="lmstudio">LM Studio (Local)</option>
+                  <option value="openai">OpenAI</option>
+                  <option value="openrouter">OpenRouter</option>
+                  <option value="groq">Groq</option>
+                  <option value="gemini">Gemini (OpenAI-compat)</option>
+                  <option value="custom">Custom (OpenAI-compatible)</option>
+                </>
+              )}
+          </select>
+        </label>
+        <label className="space-y-1">
+          <span className="text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>Base URL</span>
+          <input
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+            placeholder="http://127.0.0.1:11434/v1/chat/completions"
+            className="dg-btn w-full px-2.5 py-1.5 mono text-[11px] outline-none"
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>Model</span>
+          <input
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder="llama3.2 / gpt-4o-mini"
+            className="dg-btn w-full px-2.5 py-1.5 mono text-[11px] outline-none"
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>
+            API Key {keyPreview ? `(${keyPreview})` : '(optional for local)'}
+          </span>
+          <input
+            type="password"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder={keyPreview ? 'Leave blank to keep saved key' : 'sk-... (optional)'}
+            className="dg-btn w-full px-2.5 py-1.5 mono text-[11px] outline-none"
+          />
+        </label>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button disabled={busy} onClick={onSave} className="dg-btn-primary px-3 py-1.5 text-[11.5px] cursor-pointer">
+          Save Config
+        </button>
+        <button disabled={busy} onClick={onTest} className="dg-btn px-3 py-1.5 text-[11.5px] cursor-pointer">
+          Test Connection
+        </button>
+        <button disabled={busy} onClick={onClear} className="dg-btn px-3 py-1.5 text-[11.5px] cursor-pointer">
+          Clear Key
+        </button>
+        <span className="mono text-[10px]" style={{ color: 'var(--text-3)' }}>
+          outside_core: true · advisory_only: true · payloads_sent: false
+        </span>
+      </div>
+
+      {status && (
+        <div className="text-[11px] mono px-2.5 py-1.5 rounded" style={{ background: 'var(--surface-2)', color: 'var(--text-2)' }}>
+          {status}
+        </div>
+      )}
     </div>
   )
 }

@@ -128,6 +128,39 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, step_size: stepSize }),
     }),
+  getLLMConfig: () =>
+    req<{
+      enabled: boolean
+      provider: string
+      base_url: string
+      model: string
+      timeout: number
+      api_key_set: boolean
+      api_key_preview: string
+      presets: Record<string, { label: string; base_url: string; model: string }>
+      outside_core: boolean
+      advisory_only: boolean
+      payloads_sent: boolean
+    }>('/api/llm/config'),
+  saveLLMConfig: (payload: {
+    enabled: boolean
+    provider: string
+    base_url: string
+    model: string
+    api_key?: string
+    clear_key?: boolean
+  }) =>
+    req<{ ok: boolean; enabled: boolean; provider: string; base_url: string; model: string; api_key_set: boolean; api_key_preview: string }>(
+      '/api/llm/config',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
+  deleteLLMConfig: () => req<{ ok: boolean }>('/api/llm/config', { method: 'DELETE' }),
+  testLLMConnection: () =>
+    req<{ ok: boolean; reply: string; model: string; advisory_only: boolean }>('/api/llm/test', { method: 'POST' }),
 }
 
 export function severityColor(sev: string): string {

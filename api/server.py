@@ -66,6 +66,16 @@ class ReplayControlRequest(BaseModel):
     step_size: int = Field(default=8, ge=1, le=500)
 
 
+class LLMConfigRequest(BaseModel):
+    enabled: bool = False
+    provider: str = Field(default="ollama", max_length=32)
+    base_url: str = Field(default="", max_length=512)
+    model: str = Field(default="", max_length=128)
+    api_key: str | None = Field(default=None, max_length=512)
+    clear_key: bool = False
+    timeout: float = Field(default=15.0, ge=2.0, le=60.0)
+
+
 def create_app() -> FastAPI:
     dg_state = DiodeGuardAPIState()
 
@@ -363,6 +373,42 @@ def create_app() -> FastAPI:
         try:
             status = app.state.dg.replay_control(req.action, step_size=req.step_size)
             return {"ok": True, **status}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # ---- Optional advisory LLM Copilot config (strictly OUTSIDE diodeguard/) ----
+    @app.get("/api/llm/config")
+    def api_llm_config_get() -> dict[str, Any]:
+        from api.copilot_client import load_llm_config, mask_llm_config
+        return mask_llm_config(load_llm_config())
+
+    @app.post("/api/llm/config")
+    def api_llm_config_save(req: LLMConfigRequest) -> dict[str, Any]:
+        from api.copilot_client import save_llm_config
+        try:
+            saved = save_llm_config(
+                enabled=req.enabled,
+                provider=req.provider,
+                base_url=req.base_url,
+                model=req.model,
+                api_key=req.api_key,
+                clear_key=req.clear_key,
+                timeout=req.timeout,
+            )
+            return {"ok": True, **saved}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/llm/config")
+    def api_llm_config_delete() -> dict[str, Any]:
+        from api.copilot_client import clear_llm_config
+        return {"ok": True, **clear_llm_config()}
+
+    @app.post("/api/llm/test")
+    def api_llm_config_test() -> dict[str, Any]:
+        from api.copilot_client import test_llm_connection
+        try:
+            return test_llm_connection()
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

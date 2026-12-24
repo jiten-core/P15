@@ -350,3 +350,42 @@ def test_read_real_sensor_status_parses_health_json(tmp_path: Path) -> None:
     health_path.write_text("{partial", encoding="utf-8")
     worker_partial = next(i for i in read_real_sensor_status(tmp_path) if i["label"] == "worker")
     assert worker_partial["value"] == "idle"
+
+
+def test_llm_config_masks_api_key_and_validates_url(tmp_path: Path, monkeypatch) -> None:
+    import api.copilot_client as cc
+
+    monkeypatch.setattr(cc, "DEFAULT_CONFIG_PATH", tmp_path / "llm_config.json")
+    client = _make_client(tmp_path)
+
+    # Reject non-http(s) base_url
+    bad = client.post("/api/llm/config", json={"enabled": True, "provider": "custom", "base_url": "ftp://bad", "model": "m"})
+    assert bad.status_code == 400
+
+    # Save real-looking key; response and GET must NEVER return raw key
+    saved = client.post(
+        "/api/llm/config",
+        json={
+            "enabled": True,
+            "provider": "openai",
+            "base_url": "https://api.openai.com/v1/chat/completions",
+            "model": "gpt-4o-mini",
+            "api_key": "sk-testsecretkey1234",
+        },
+    )
+    assert saved.status_code == 200
+    body = saved.json()
+    assert body["api_key_set"] is True
+    assert "sk-testsecretkey1234" not in str(body)
+    assert body["api_key_preview"] == "sk-...1234"
+    assert body["outside_core"] is True
+    assert body["advisory_only"] is True
+    assert body["payloads_sent"] is False
+
+    got = client.get("/api/llm/config").json()
+    assert got["api_key_set"] is True
+    assert "sk-testsecretkey1234" not in str(got)
+
+    cleared = client.delete("/api/llm/config")
+    assert cleared.status_code == 200
+    assert client.get("/api/llm/config").json()["api_key_set"] is False
