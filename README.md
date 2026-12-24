@@ -57,20 +57,33 @@ flowchart LR
 
 ---
 
-## How to Run (Step-by-Step)
+## How to Run (Simple Step-by-Step)
 
-### Option 1: Fresh Windows PC (Easiest — One `DiodeGuard.exe`)
-1. Download **`DiodeGuard-v2.10.4-windows.zip`** from the [Releases](https://github.com/jiten-core/P15/releases) page and **extract the entire zip** (do not run from inside the zip viewer).
-2. **Double-click `DiodeGuard.exe`** (or `setup_and_run.bat`). On first launch, it automatically sets up **all passive network tools** with **zero ML/dev Python bloat**:
-   - Python 3.12 + `.venv` + **slim SOC runtime** (`requirements-soc.txt`, ~15 MB — no `numpy`/`scikit-learn`/`streamlit`!).
-   - **Wireshark (`dumpcap` / `tshark` + Npcap)** — verified via `dumpcap -D` for **`LIVE NETWORK`**.
-   - **Suricata (`OISF.Suricata`)** via `winget` for cross-sensor `DG+S` consensus.
-   - **Zeek** (auto-installed via `apt` if WSL2 is present; Linux/WSL2 only).
-   - **NetFlow v5/v9 · IPFIX · sFlow v5** — already built in (zero extra install).
-   - *(Optional dev/training extras: pass `--dev-extras` to also install `streamlit`, `pytest`, `scikit-learn`, `numpy`, `lightgbm`.)*
-3. On **every launch after**, `DiodeGuard.exe` skips setup and launches straight into **`LIVE NETWORK`** after verifying `/api/health`, `/`, and `/api/overview` are ready. *(Re-run setup anytime with `DiodeGuard.exe --reset-setup`.)*
+### Option 1: Fresh Windows PC (Recommended — One `DiodeGuard.exe`)
+1. **Download the latest release:** [**Download Latest Windows Zip**](https://github.com/jiten-core/P15/releases/latest) *(always points to the newest version — currently `v2.10.4`)* and **extract the entire zip** (do not run from inside the zip viewer).
+2. **Double-click `DiodeGuard.exe`** *(first run only — if SmartScreen appears, click **More info -> Run anyway**)*. It automatically installs:
+   - Python 3.12 (if missing) + `.venv` + slim SOC runtime (`requirements-soc.txt`, ~15 MB — zero `numpy`/`scikit-learn`/`streamlit` bloat).
+   - **Microsoft Visual C++ Redistributable x64** (prevents Wireshark `1603` errors).
+   - **Wireshark (`dumpcap` / `tshark`)** (retries interactively if silent install fails).
+   - **Suricata `7.0.10`** (`OISF.Suricata` via `winget`, passive `eve.json` cross-sensor `DG+S`).
+   - **Zeek** (only if a WSL2 Linux distro is already installed; skipped cleanly on normal Windows with zero WSL popup).
+   - **Built in (zero install needed):** `NetFlow v5/v9`, `IPFIX`, `sFlow v5`, `PCAP`/`pcapng`, `Zeek`/`Suricata` readers, `JSONL` replay.
+3. **One-time Npcap step (for `LIVE NETWORK` on Windows):**
+   - Free Npcap cannot be bundled or installed via `winget` due to Npcap's license, so `DiodeGuard.exe` automatically opens [**https://npcap.com/#download**](https://npcap.com/#download) when Npcap is missing.
+   - Click **I Agree -> Install**, then press **Enter** in the console *(if `LIVE NETWORK` doesn't start immediately in that first session, close the window and double-click `DiodeGuard.exe` once more)*.
+4. **Every launch after:** `DiodeGuard.exe` skips setup and waits until `/api/health`, `/`, and `/api/overview` are ready, then opens **`http://127.0.0.1:8000`** straight into **`LIVE NETWORK`**.
 
-> **Note:** Nmap is intentionally never bundled or installed (active probing violates P15). If Wireshark/Npcap is skipped, DiodeGuard still works cleanly in Demo / Upload PCAP / Spool-watch mode.
+```text
+Extract zip -> Double-click DiodeGuard.exe
+  -> Python + .venv + slim SOC deps (~15 MB)
+  -> VC++ Redistributable x64 + Wireshark + Suricata (+ Zeek if WSL2)
+  -> One-time Npcap step (auto-opens npcap.com -> Install -> relaunch if needed)
+  -> Waits for 200 OK -> Opens http://127.0.0.1:8000 (LIVE NETWORK)
+```
+
+> **Note:** **Nmap** is intentionally never bundled or installed (active probing violates P15). Demo, Upload PCAP, and Spool-watch modes work even without Npcap.
+
+> **Why are other files in the zip alongside `DiodeGuard.exe`?** `DiodeGuard.exe` is the launcher/setup wizard; keeping `diodeguard/`, `api/`, `web/dist/`, `models_bundle/`, `data/`, and `scripts/` visible keeps the core inspectable for the `46/46` zero-network AST check and allows CLI/Linux/macOS usage.
 
 ### Option 2: From Source (Windows PowerShell)
 ```powershell
@@ -94,9 +107,11 @@ python -m diodeguard.cli --input data/demo_flows.jsonl --output var/alerts.jsonl
 ```
 
 ### Quick Troubleshooting
-- **Browser says "can't be reached":** Wait 5-10 seconds for initial warmup; `DiodeGuard.exe` now polls `/api/health`, `/`, and `/api/overview` (up to `45s`) before opening the browser.
-- **Window shows an error on first launch:** Check `var/logs/launcher.log` for the exact message, or re-run `setup_and_run.bat`.
-- **Want the Streamlit fallback UI instead of React:** Run `.\start_soc.ps1 -Ui streamlit`.
+- **`LIVE NETWORK` didn't appear right after installing Npcap:** Close the window and double-click `DiodeGuard.exe` once more (Windows needs a moment to expose the new Npcap service to new processes).
+- **Port `8000` already in use (`Errno 10048`):** Run `stop_all.bat` or close the previous DiodeGuard window first.
+- **Re-run first-time setup anytime:** `DiodeGuard.exe --reset-setup` *(optional dev/ML extras: `--dev-extras`)*.
+- **First-launch error details:** Check `var/logs/setup.log`.
+- **Streamlit fallback UI:** Run `.\start_soc.ps1 -Ui streamlit`.
 
 ---
 
