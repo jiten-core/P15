@@ -158,7 +158,7 @@ def _python_works(exe: str) -> bool:
         return False
 
 
-def _winget_install(pkg_id: str, label: str, log_fn=None) -> bool:
+def _winget_install(pkg_id: str, label: str, *, interactive_retry: bool = False, log_fn=None) -> bool:
     if os.name != "nt" or not shutil.which("winget"):
         print(f"  [!] winget unavailable; install {label} manually.")
         return False
@@ -173,6 +173,18 @@ def _winget_install(pkg_id: str, label: str, log_fn=None) -> bool:
         check=False,
     )
     _refresh_windows_path()
+    if proc.returncode != 0 and interactive_retry and shutil.which("winget"):
+        print(f"  [!] Silent install exited with code {proc.returncode}; retrying {label} interactively...")
+        if log_fn:
+            log_fn(f"winget install {pkg_id} --interactive retry after exit={proc.returncode}")
+        proc = subprocess.run(
+            [
+                "winget", "install", "--id", pkg_id, "-e", "--interactive",
+                "--accept-source-agreements", "--accept-package-agreements",
+            ],
+            check=False,
+        )
+        _refresh_windows_path()
     ok = proc.returncode == 0
     print(f"  [{'OK' if ok else '!'}] {label} install exited with code {proc.returncode}")
     if log_fn:
@@ -304,10 +316,15 @@ def run_first_time_setup_wizard(
         subprocess.run(["npm", "install", "--no-audit", "--no-fund"], cwd=str(root / "web"), check=False)
         subprocess.run(["npm", "run", "build"], cwd=str(root / "web"), check=False)
 
-    # 3. Wireshark + Npcap (for LIVE NETWORK)
+    # 3. Wireshark + Npcap (for LIVE NETWORK; retry interactively on MSI 1603/Npcap prompt)
     if install_ws and not live_ok:
         print("\nNote: During Wireshark setup, keep 'Install Npcap' checked so LIVE NETWORK capture works.")
-        _winget_install("WiresharkFoundation.Wireshark", "Wireshark (dumpcap/tshark + Npcap)", log_fn=log_fn)
+        _winget_install(
+            "WiresharkFoundation.Wireshark",
+            "Wireshark (dumpcap/tshark + Npcap)",
+            interactive_retry=True,
+            log_fn=log_fn,
+        )
         dumpcap = _find_binary_tool("dumpcap")
         tshark = _find_binary_tool("tshark")
         live_ok, live_detail = _verify_dumpcap_live(dumpcap)
