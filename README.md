@@ -4,14 +4,14 @@
 *"Intelligence out, nothing in."*  
 **Team ThreatZero** · Hack-A-Throne 2027 · Problem Statement **P15** (*AI-Based Detection of Cyber Threats in Unidirectional IP Traffic*)
 
-[![Release](https://img.shields.io/badge/release-v2.10.0-111827?style=flat-square)](https://github.com/jiten-core/P15/releases/tag/v2.10.0)
-[![Tests](https://img.shields.io/badge/pytest-241%20passed-10b981?style=flat-square)](#verification)
+[![Release](https://img.shields.io/badge/release-v2.10.1-111827?style=flat-square)](https://github.com/jiten-core/P15/releases/tag/v2.10.1)
+[![Tests](https://img.shields.io/badge/pytest-242%20passed-10b981?style=flat-square)](#verification)
 [![Safety](https://img.shields.io/badge/core%20AST%20scan-46%2F46%20zero--network-10b981?style=flat-square)](docs/CONSTRAINTS.md)
 [![License](https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square)](LICENSE)
 
 DiodeGuard monitors a **one-way** stream of IP traffic (SPAN/mirror port, hardware data diode, or local replay files) to detect, classify, and score **all 6 required cyber threats** in near real time — with **zero return path**, **zero payload decryption**, and **zero stored payloads**.
 
-![DiodeGuard Passive SOC Console — Live Wi-Fi (Light Mode, 28,945 Packets, 0 False Alerts)](docs/screenshots/monitor_light.png)
+![DiodeGuard Passive SOC Console — LIVE NETWORK (Light Mode, Real Wi-Fi, 16,146 Packets, 0 False Alerts)](docs/screenshots/monitor_light.png)
 
 ---
 
@@ -110,9 +110,9 @@ All external tools sit strictly **outside** `diodeguard/` so the detection core 
 
 ---
 
-## SOC Console Walkthrough (Matched Light & Dark Modes — `LIVE SPOOL`)
+## SOC Console Walkthrough (Matched Light & Dark Modes — `LIVE NETWORK`)
 
-Every pair below shows the **exact same `LIVE SPOOL` (`loopback_lab.pcapng`, `407` packets, `ddos` HIGH, `0` payload bytes)** data in both Light and Dark themes.
+Every pair below was captured live in **`LIVE NETWORK`** mode (`tshark://iface-4` on real Wi-Fi, `SSE Live`, `0` payload bytes stored, `1440×900`) in both Light and Dark themes.
 
 ### 1. Unified Hybrid Monitor
 | Light Mode | Dark Mode |
@@ -134,13 +134,15 @@ Every pair below shows the **exact same `LIVE SPOOL` (`loopback_lab.pcapng`, `40
 |---|---|
 | ![AI ML Lab Light](docs/screenshots/ml_lab_light.png) | ![AI ML Lab Dark](docs/screenshots/ml_lab_dark.png) |
 
-### 5. Benchmark & Safety (Storage & Safety Contract)
+### 5. Optional Advisory LLM Copilot (Outside Core — `v2.10.1`)
+| Light Mode | Dark Mode |
+|---|---|
+| ![LLM Copilot Light](docs/screenshots/llm_copilot_light.png) | ![LLM Copilot Dark](docs/screenshots/llm_copilot_dark.png) |
+
+### 6. Benchmark & Safety (Storage & Safety Contract)
 | Light Mode | Dark Mode |
 |---|---|
 | ![Benchmark Light](docs/screenshots/benchmark_safety_light.png) | ![Benchmark Dark](docs/screenshots/benchmark_safety_dark.png) |
-
-### 6. Slide-Over Incident Advisory Action Drawer (`ddos` HIGH)
-![Incident Drawer](docs/screenshots/incident_drawer_dark.png)
 
 Full gallery index (`1440×900`): [docs/screenshots/INDEX.md](docs/screenshots/INDEX.md)
 
@@ -208,7 +210,7 @@ Everything is organized under [`docs/`](docs/README.md):
 ## Verification
 
 ```bash
-python -m pytest --ignore=grill_lab -q   # 241 passed, 1 warning (includes 46/46 AST safety scan)
+python -m pytest --ignore=grill_lab -q   # 242 passed, 1 warning (includes 46/46 AST safety scan)
 cd web && npm run build                  # 0 TypeScript / Vite errors
 ```
 
