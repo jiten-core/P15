@@ -59,12 +59,13 @@ flowchart LR
 
 ## How to Run (Step-by-Step)
 
-### Option 1: Fresh Windows PC (Easiest — One `DiodeGuard.exe` Wizard)
+### Option 1: Fresh Windows PC (Easiest — One `DiodeGuard.exe`)
 1. Download **`DiodeGuard-v2.10.3-windows.zip`** from the [Releases](https://github.com/jiten-core/P15/releases) page and **extract the entire zip** (do not run from inside the zip viewer).
-2. **Double-click `DiodeGuard.exe`** (or `setup_and_run.bat`). On first launch, the built-in setup wizard lets you pick:
-   - **`[1] Recommended`** — Python 3.12 + slim SOC deps (`requirements-soc.txt`, ~15 MB) + **Wireshark/Npcap** (verified via `dumpcap -D` for **`LIVE NETWORK`**).
-   - **`[2] Full Stack`** — Recommended + **Suricata** (`OISF.Suricata` via `winget`) + **Zeek** (if WSL2 is present) + Streamlit/pytest + ML training extras (`scikit-learn`, `numpy`, `lightgbm`).
-   - **`[3] Fast Minimal`** — Python + slim SOC deps only (Demo / Upload PCAP, no admin prompt).
+2. **Double-click `DiodeGuard.exe`** (or `setup_and_run.bat`). On first launch, it automatically sets up the **Full Passive Stack** once:
+   - Python 3.12 + `.venv` + SOC deps + Streamlit/pytest + offline ML extras (`scikit-learn`, `numpy`, `lightgbm`).
+   - **Wireshark/Npcap** (verified via `dumpcap -D` for **`LIVE NETWORK`**).
+   - **Suricata** (`OISF.Suricata` via `winget`) and **Zeek** (if WSL2 is present).
+   - *(Optional CLI flags: `--setup-recommended` or `--setup-minimal`.)*
 3. On **every launch after**, `DiodeGuard.exe` skips setup and launches straight into **`LIVE NETWORK`** after verifying `/api/health`, `/`, and `/api/overview` are ready. *(Re-run setup anytime with `DiodeGuard.exe --reset-setup`.)*
 
 > **Note:** Nmap is intentionally never bundled or installed (active probing violates P15). If Wireshark/Npcap is skipped, DiodeGuard still works cleanly in Demo / Upload PCAP / Spool-watch mode.

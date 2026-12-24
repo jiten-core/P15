@@ -266,18 +266,9 @@ def run_first_time_setup_wizard(
     print("-" * 64)
 
     if mode is None:
-        if sys.stdin and sys.stdin.isatty():
-            print("Choose setup profile (this runs only once — future launches skip straight to LIVE):")
-            print("  [1] Recommended  — Python + SOC deps + Wireshark/Npcap (LIVE NETWORK)")
-            print("  [2] Full Stack   — Recommended + Suricata + Zeek (if WSL2) + Streamlit/pytest + ML extras")
-            print("  [3] Fast Minimal — Python + SOC deps only (Demo / Upload PCAP, no admin UAC)")
-            try:
-                choice = input("\nSelect [1/2/3] (default 1): ").strip() or "1"
-            except EOFError:
-                choice = "1"
-            mode = {"1": "recommended", "2": "all", "3": "minimal"}.get(choice, "recommended")
-        else:
-            mode = "recommended"
+        print("Installing Full Passive Stack (Python + SOC deps + Wireshark/Npcap + Suricata + Zeek if WSL2 + Streamlit/pytest + ML extras)...")
+        print("  (Hidden flags: --setup-recommended  |  --setup-minimal)")
+        mode = "all"
 
     print(f"\nRunning setup profile: {mode.upper()}")
     if log_fn:
