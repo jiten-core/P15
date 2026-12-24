@@ -10,7 +10,15 @@
 
 DiodeGuard monitors a **one-way** stream of IP traffic (mirror/SPAN port, hardware data diode, or replay files) to detect, classify, and score **all 6 required cyber threats** in near real time — with **zero return path**, **zero payload decryption**, and **zero stored payloads**.
 
-![DiodeGuard Passive SOC Console](docs/screenshots/01_monitor_dark_1440x900.png)
+![DiodeGuard Passive SOC Console](docs/screenshots/monitor_dark.png)
+
+| Live Wi-Fi (Light, `0` False Alerts) | Incident Advisory Drawer | AI / ML Lab (`83.44%` Real) |
+|---|---|---|
+| ![Monitor Light](docs/screenshots/monitor_light.png) | ![Incident Drawer](docs/screenshots/incident_drawer_dark.png) | ![AI ML Lab](docs/screenshots/ml_lab_dark.png) |
+
+| Alerts & Evidence | Traffic & Captures (0 Payloads) | Benchmark & Safety |
+|---|---|---|
+| ![Alerts Dark](docs/screenshots/alerts_dark.png) | ![Traffic Dark](docs/screenshots/traffic_dark.png) | ![Benchmark Dark](docs/screenshots/benchmark_safety_dark.png) |
 
 ---
 
@@ -36,8 +44,8 @@ flowchart LR
     S1 -- "Ambiguous" --> S2 --> OUT
   end
 
-  DIODE -- "ONE WAY ➜" --> ING
-  CORE -. "✕ NO RETURN PATH\n(No probes, handshakes, or auto-blocks)" .-> PROD
+  DIODE -- "ONE WAY ->" --> ING
+  CORE -. "X NO RETURN PATH\n(No probes, handshakes, or auto-blocks)" .-> PROD
 
   SOC["Unified Hybrid React + FastAPI SOC\n127.0.0.1:8000 (SSE Live Stream)"]
   OUT --> SOC
@@ -73,7 +81,7 @@ python -m diodeguard.cli --input data/demo_flows.jsonl --output var/alerts.jsonl
 
 ## 6 Threat Classes Detected
 
-| # | Threat Class (Exact Schema ID) | What It Looks For | Stage 1 Math/Intel | Stage 2 ML (`v2.8.1`+) |
+| # | Threat Class (Exact Schema ID) | What It Looks For | Stage 1 Math/Intel | Stage 2 ML (advisory) |
 |---|---|---|---|---|
 | a | `ddos` | SYN floods, UDP reflection/amplification, spoofed bursts | Rolling 1s/10s/60s rates, entropy, QUIC/HTTPS guard | **F1 `0.992`**, FPR `0.000` |
 | b | `c2_beaconing` | Periodic check-ins toward few destinations | Inter-arrival mean/CV, `pair_interval_autocorr`, MAD ratio | **F1 `0.746`**, FPR `0.018` |

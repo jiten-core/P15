@@ -3,7 +3,7 @@
 **Status:** Hackathon MVP proposal  
 **Version:** 0.1  
 **Repository:** [jiten-core/P15](https://github.com/jiten-core/P15)  
-**Related document:** [PRD](PRD.md)
+**Related document:** [Problem Statement](PROBLEM_STATEMENT.md)
 
 ## 1. Architecture principles
 - Strict passive/read-only monitoring; telemetry flows into the enclave only.
