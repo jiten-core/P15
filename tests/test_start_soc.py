@@ -42,4 +42,5 @@ def test_resolve_python_prefers_venv_when_frozen(monkeypatch, tmp_path: Path) ->
     mod = _load_start_soc()
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(fake_exe))
+    monkeypatch.setattr(mod, "_python_works", lambda _p: True)
     assert mod.resolve_python_executable(repo) == str(venv_py)
