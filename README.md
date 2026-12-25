@@ -124,20 +124,24 @@ python -m diodeguard.cli --input data/demo_flows.jsonl --output var/alerts.jsonl
 
 ---
 
-## External Tools, Integrations & What Each One Does
+## External Tools — What, How & Why
 
-All external tools sit strictly **outside** `diodeguard/` so the detection core stays pure, passive, and zero-network.
+All external tools sit strictly **outside** `diodeguard/` so the detection core stays pure stdlib, passive, read-only, and zero-network (`46/46` AST-clean).
 
-| Tool / Integration | Role in DiodeGuard | Required? | Where Wired |
+| Tool / Component | What It Does & How It Connects | Why We Use It (One-Way Safe) | Required? |
 |---|---|---|---|
-| **Wireshark (`dumpcap` / `tshark`)** | Passive live packet capture into rotating `.pcapng` spool files + live header/DNS/SNI metadata streaming (supports Windows Npcap `DLT_NULL` loopback). | Optional (for live capture) | `scripts/capture_spool.py`, `api/live_capture.py`, `diodeguard/adapters/pcap.py` |
-| **Suricata (`eve.json`)** | Passive cross-sensor alert ingestion & correlation (**`DG+S`** consensus badge when DiodeGuard and Suricata agree). | Optional | `diodeguard/adapters/suricata.py`, `diodeguard/correlator.py` |
-| **Zeek (`conn`/`dns`/`ssl` logs)** | High-speed C/C++ upstream metadata extractor for 1 Gbps+ links (TSV/JSON logs tailed read-only with persisted header state). | Optional (1 Gbps+ recommended) | `diodeguard/adapters/zeek.py`, [docs/HIGH_SPEED_INGEST.md](docs/HIGH_SPEED_INGEST.md) |
-| **NetFlow v5/v9 · IPFIX · sFlow v5** | Binary flow-export ingestion for enterprise routers/switches without packet mirroring. | Built-in | `diodeguard/adapters/` |
-| **Safe Lab Testing (`loopback_lab.py` / WSL2 netns)** | Harmless local attack generation strictly targeting **`127.0.0.1`** or isolated no-internet netns (`10.99.0.0/24`) — zero packets leave the host. *(Never runs Nmap/floods against Wi-Fi, LAN, or external IPs.)* | Optional (testing) | `scripts/lab/loopback_lab.py`, `scripts/lab/wsl_netns_lab.sh`, [docs/VM_LAB_GUIDE.md](docs/VM_LAB_GUIDE.md) |
-| **Loopback REST + SSE API (`api/server.py`)** | Local-only API (`127.0.0.1:8000`) serving the React SOC, filtered incidents, traffic explorer, ML evaluation, triage, allowlist, and offline rule downloads. | Built-in (Primary UI) | `api/server.py`, `api/state.py` |
-| **Offline Firewall/IDS Rule Packs** | Generates copy/download-only advisory snippets for **`nftables`**, **`iptables`**, **`Suricata`**, and **`Windows Firewall`** (`advisory_only: true`, `executed: false`). | Built-in (Advisory only) | `diodeguard/exporters.py`, `GET /api/mitigation/pack/{fmt}` |
-| **Optional LLM Copilot** | Structured-alert summarizer only (never a detector; disabled by default unless an API key is explicitly provided). | Optional (Off by default) | `api/copilot_client.py` (outside `diodeguard/`) |
+| **Wireshark (`dumpcap` / `tshark`) + Npcap** | Captures live mirrored/Wi-Fi traffic into rotating `.pcapng` spool files (`scripts/capture_spool.py`) and streams header/DNS/SNI metadata (`api/live_capture.py`). | Industry-standard passive packet capture with Windows loopback (`DLT_NULL`) support; zero packets injected. Npcap cannot be bundled (license), so `DiodeGuard.exe` opens `npcap.com/#download` automatically when missing. | Optional (for `LIVE NETWORK`) |
+| **Microsoft VC++ Redistributable x64** | Auto-upgraded via `winget` (`Microsoft.VCRedist.2015+.x64`) before Wireshark 5.x setup. | Prevents Wireshark silent MSI exit code `1603` on clean Windows PCs. | Auto-handled on Windows |
+| **Suricata `7.0.10` (`eve.json`)** | Optional passive IDS whose `eve.json` alerts are tailed read-only (`diodeguard/adapters/suricata.py`). | Cross-sensor correlation (**`DG+S`** consensus badge when DiodeGuard and Suricata agree). | Optional |
+| **Zeek (`conn`/`dns`/`ssl` logs)** | Optional C/C++ upstream metadata extractor tailed read-only (`diodeguard/adapters/zeek.py`). | High-speed `1 Gbps+` metadata extraction with persisted header state ([docs/HIGH_SPEED_INGEST.md](docs/HIGH_SPEED_INGEST.md)). | Optional (Linux/WSL2) |
+| **NetFlow v5/v9 · IPFIX · sFlow v5** | Built-in binary flow-export adapters (`diodeguard/adapters/`). | Supports enterprise routers/switches without full packet mirroring. | Built-in |
+| **Scikit-learn & LightGBM (Offline Only)** | Used only in `scripts/train_*.py` to train Logistic, IsolationForest, and GBDT models, then exported to plain JSON (`models_bundle/`, `~260 KB`). | Keeps runtime inference pure Python with zero heavy ML libraries inside `diodeguard/`. | Offline training only |
+| **Tranco 100k & abuse.ch SSLBL (97 JA3)** | Local offline JSON snapshots (`intel/tranco_ngram.json`, `intel/ja3_blocklist.json`). | Zero runtime internet lookups for DGA bigram scoring and known-bad TLS fingerprints. | Built-in (offline) |
+| **Safe Lab Testing (`loopback_lab.py` / WSL2 netns)** | Harmless local attack generation strictly targeting **`127.0.0.1`** or isolated no-internet netns (`10.99.0.0/24`). | Demonstrates live detection safely with zero packets leaving the host ([docs/VM_LAB_GUIDE.md](docs/VM_LAB_GUIDE.md)). | Optional (testing) |
+| **Loopback REST + SSE API (`api/server.py`)** | Local-only API (`127.0.0.1:8000`) serving the React SOC, filtered incidents, traffic explorer, ML evaluation, triage, allowlist, and offline rule downloads. | Keeps monitoring local; zero external network exposure. | Built-in (Primary UI) |
+| **Offline Firewall/IDS Rule Packs** | Copy/download-only advisory snippets for **`nftables`**, **`iptables`**, **`Suricata`**, and **`Windows Firewall`** (`advisory_only: true`, `executed: false`). | Gives analysts ready-to-review actions without violating read-only enclave rules. | Built-in (Advisory only) |
+| **Optional Local LLM Copilot** | Summarizes structured alert JSON only (`api/copilot_client.py`); disabled by default. Supports Ollama / LM Studio offline (or user opt-in OpenAI-compatible API). | Helps beginners read alerts without ever acting as a detector or touching packet payloads. | Optional (Off by default) |
+| **Nmap (Intentionally Excluded)** | **Never** installed, bundled, or invoked anywhere in DiodeGuard. | Active port scanning sends probe packets back onto the network and violates P15's strict passive boundary. | **Excluded by policy** |
 
 ### Key Loopback API Endpoints (`http://127.0.0.1:8000`)
 | Method | Endpoint | Purpose |
@@ -206,6 +210,63 @@ Full gallery index (`1440×900`): [docs/screenshots/INDEX.md](docs/screenshots/I
 | f | `data_exfiltration` | Asymmetric outbound volume bursts | Out/in byte ratio, Welford z-score, volume floors | **F1 `1.000`**, FPR `0.000` *(synth)* |
 
 Three built-in detection profiles: **`standard`** (fixtures & golden tests), **`balanced_live`** (home Wi-Fi / mobile hotspot), and **`public_high_noise`** (shared campus/airport/govt Wi-Fi).
+
+---
+
+## Standardized Alert JSON Schema (P15 Requirement #5)
+
+Defined and strictly validated by [`diodeguard/schema.py`](diodeguard/schema.py) (`SCHEMA_VERSION = "1.0"`). Every emitted alert must pass `validate_alert()` before serialization (`alert_to_json()`). Missing source fields stay `null` / `None` and are listed in `missing_fields` (never coerced to `0`).
+
+### Required & Integrity Fields
+
+| Field | Type | Required | Description / Allowed Values |
+|---|---|---|---|
+| `timestamp` | `string` (ISO-8601 UTC) | Yes | Event/alert UTC timestamp (e.g., `2026-12-25T10:15:30Z`) |
+| `flow_id` | `string` | Yes | Unique flow identifier from the ingest adapter |
+| `threat_class` | `string` (enum) | Yes | Exact ID: `ddos`, `reconnaissance`, `c2_beaconing`, `dga_dns_tunnelling`, `encrypted_session_anomaly`, or `data_exfiltration` |
+| `confidence` | `float` (`0.0–1.0`) | Yes | Normalized score (`confidence_semantics: "heuristic_score_uncalibrated"`) |
+| `severity` | `string` (enum) | Yes | `low`, `medium`, `high`, or `critical` |
+| `evidence_features` | `object` | Yes | Measured metadata features that triggered the alert (rates, entropy, CV, JA3/JA4, byte ratios) |
+| `model_version` | `string` | Yes | Rule or exported JSON model version tag (e.g., `rules-v1.0` or `dga_gbdt-v0.1`) |
+| `explanation` | `string` | Yes | Human-readable 1-line reason why the alert fired |
+| `schema_version` | `string` | Extra | Always `"1.0"` |
+| `mitre_attack` | `string` | Extra | Auto-mapped MITRE ATT&CK ID (`T1498`, `T1046`, `T1071`, `T1568.002`, `T1573`, `T1048`) |
+| `deduplication_key` | `string` | Extra | 24-char SHA-256 digest of `detector_id\|threat_class\|src_ip\|dst_ip` |
+| `deduplication_status` | `string` | Extra | `new` or `suppressed` (deduplication window prevents alert storms) |
+| `missing_fields` | `string[]` | Extra | Explicitly lists absent metadata fields instead of guessing `0` |
+| `detector_id`, `source_id`, `first_seen`, `last_seen`, `src_ip`, `dst_ip` | `string` / `null` | Extra | Provenance and time-span tracking |
+
+### Example Alert Record (Metadata-Only — Zero Payloads)
+
+```json
+{
+  "schema_version": "1.0",
+  "timestamp": "2026-12-25T10:15:30Z",
+  "flow_id": "flow-000142",
+  "threat_class": "c2_beaconing",
+  "mitre_attack": "T1071",
+  "confidence": 0.87,
+  "confidence_semantics": "heuristic_score_uncalibrated",
+  "severity": "high",
+  "model_version": "c2_beaconing-rules-v1.0",
+  "detector_id": "det_c2_beacon",
+  "source_id": "pcap-replay",
+  "src_ip": "10.0.0.14",
+  "dst_ip": "198.51.100.42",
+  "first_seen": "2026-12-25T10:14:00Z",
+  "last_seen": "2026-12-25T10:15:30Z",
+  "deduplication_key": "a3f9c2b810d4e7f192837465",
+  "deduplication_status": "new",
+  "evidence_features": {
+    "pair_interval_mean_s": 10.02,
+    "pair_interval_cv": 0.04,
+    "pair_interval_autocorr": 0.91,
+    "flow_count": 9
+  },
+  "missing_fields": [],
+  "explanation": "Repeated periodic connections from 10.0.0.14 to 198.51.100.42 every ~10.0s (CV=0.04, autocorr=0.91)."
+}
+```
 
 ---
 
