@@ -84,7 +84,7 @@ def stage_uploaded_capture(
         temp_target.replace(target)
     return {
         "path": str(target),
-        "filename": Path(str(filename or "capture")).name[:160] or f"capture{suffix}",
+        "filename": Path(str(filename or "capture").replace("\\", "/")).name[:160] or f"capture{suffix}",
         "suffix": suffix,
         "sha256": digest,
         "size_bytes": len(raw),
